@@ -125,7 +125,7 @@
        ENTWICKLER-UNTERMENÜ (TELEMETRIE-DIAGRAMME)
        ========================================================= */
     .dev-drawer {
-      position: absolute; left: 0; right: 0; bottom: 0; height: 48dvh; min-height: 280px; max-height: 450px;
+      position: absolute; left: 0; right: 0; bottom: 0; height: 52dvh; min-height: 310px; max-height: 490px;
       background: rgba(15, 15, 18, 0.96); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
       border-top: 1px solid rgba(255,255,255,0.18); border-radius: 18px 18px 0 0;
       box-shadow: 0 -8px 30px rgba(0,0,0,0.65); z-index: 1050;
@@ -163,6 +163,69 @@
     .dev-kpi-lbl { font-size: 9px; color: #9e9e9e; }
 
     .chart-wrap { flex: 1; position: relative; width: 100%; min-height: 140px; }
+
+    /* =========================================================
+       X-ACHSEN-BEREICHSAUSWAHL (NUR TOUREN-HISTORIE)
+       ========================================================= */
+    .range-panel {
+      display: none; flex-direction: column; gap: 5px;
+      margin-top: 8px; padding-top: 7px;
+      border-top: 1px solid rgba(255,255,255,0.1);
+      flex-shrink: 0;
+    }
+    .range-panel.visible { display: flex; }
+    .range-meta {
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+      font-size: 11px; color: #ccc;
+    }
+    .range-info {
+      font-weight: 600; color: #e0f7fa;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .range-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .range-btn {
+      background: rgba(255,255,255,0.1); color: #fff;
+      border: 1px solid rgba(255,255,255,0.16); border-radius: 6px;
+      padding: 2px 7px; font-size: 10px; font-weight: 700; cursor: pointer; line-height: 1.4;
+    }
+    .range-btn:hover:not(:disabled) { background: rgba(255,255,255,0.22); }
+    .range-btn:disabled { opacity: 0.35; cursor: default; }
+    .range-btn.active {
+      background: rgba(0, 229, 255, 0.2); border-color: #00e5ff; color: #84ffff;
+    }
+
+    .dual-slider {
+      position: relative; width: 100%; height: 28px;
+      display: flex; align-items: center;
+      touch-action: none; user-select: none;
+    }
+    .dual-slider-track {
+      position: absolute; left: 0; right: 0; height: 5px; border-radius: 3px;
+      background: rgba(255,255,255,0.16); pointer-events: none;
+    }
+    .dual-slider-fill {
+      position: absolute; height: 5px; border-radius: 3px;
+      background: linear-gradient(90deg, #00e5ff, #29b6f6);
+      box-shadow: 0 0 8px rgba(0, 229, 255, 0.55);
+      pointer-events: none;
+    }
+    .dual-slider input[type="range"] {
+      position: absolute; left: 0; top: 0; width: 100%; height: 100%; margin: 0;
+      background: transparent; pointer-events: none;
+      -webkit-appearance: none; appearance: none; outline: none;
+    }
+    .dual-slider input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; pointer-events: auto;
+      width: 22px; height: 22px; border-radius: 50%;
+      background: #00e5ff; border: 2.5px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.65); cursor: ew-resize;
+    }
+    .dual-slider input[type="range"]::-moz-range-thumb {
+      pointer-events: auto;
+      width: 22px; height: 22px; border-radius: 50%;
+      background: #00e5ff; border: 2.5px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.65); cursor: ew-resize;
+    }
 
     .leaflet-control-zoom { display: none; }
 
@@ -212,10 +275,13 @@
       .layer-btn { font-size: 12px; padding: 8px 14px; }
 
       .dev-drawer {
-        left: 450px; right: 24px; bottom: 20px; height: 370px;
+        left: 450px; right: 24px; bottom: 20px; height: 415px;
         border-radius: 18px; border: 1px solid rgba(255,255,255,0.18);
         padding: 14px 18px;
       }
+      .dual-slider { height: 24px; }
+      .dual-slider input[type="range"]::-webkit-slider-thumb { width: 17px; height: 17px; }
+      .dual-slider input[type="range"]::-moz-range-thumb { width: 17px; height: 17px; }
 
       .leaflet-control-zoom { display: block; border: none !important; box-shadow: 0 4px 14px rgba(0,0,0,0.4) !important; }
       .leaflet-control-zoom a { background: rgba(25,25,25,0.92) !important; color: #fff !important; border-color: rgba(255,255,255,0.15) !important; }
@@ -360,14 +426,14 @@
   <!-- ENTWICKLER-UNTERMENÜ: DAC-SPANNUNG VS. STEIGUNG -->
   <div id="devDrawer" class="dev-drawer">
     <div class="dev-header">
-      <div class="dev-title">Telemetrie (Live)</div>
+      <div id="devDrawerTitle" class="dev-title">Telemetrie (Live)</div>
       <div class="dev-controls">
         <button id="btnSeriesDac" class="chip-btn on-dac" onclick="toggleSeries(0)">DAC (V)</button>
         <button id="btnSeriesTilt" class="chip-btn on-tilt" onclick="toggleSeries(1)">Steigung (°)</button>
         <button id="btnSeriesSpd" class="chip-btn" onclick="toggleSeries(2)">Speed (km/h)</button>
         <button id="btnSeriesAlt" class="chip-btn" onclick="toggleSeries(3)">Höhe (m)</button>
         <button id="btnDacZoom" class="chip-btn on-tool" onclick="toggleDacZoom()" title="Y-Achse DAC zwischen Arbeitsbereich (1.3–2.0V) und Gesamtbereich (0–3.3V) umschalten">🔍 DAC: 1.3–2.0V</button>
-        <button id="btnTiltSmooth" class="chip-btn on-tool" onclick="cycleTiltSmooth()" title="LOESS-Kurvenfit für die Steigung anpassen">〰️ Fit: Normal</button>
+        <button id="btnTiltSmooth" class="chip-btn on-tool" onclick="toggleTiltSmooth()" title="Zwischen geglätteter Steigung (LOESS) und Rohdaten umschalten">〰️ Glättung: An</button>
         <button class="close-dev-btn" onclick="toggleDevDrawer()">✕</button>
       </div>
     </div>
@@ -383,7 +449,7 @@
       </div>
       <div class="dev-kpi-box">
         <div id="kpiMaxUp" class="dev-kpi-val">-- °</div>
-        <div class="dev-kpi-lbl">Max Steigung (Fit)</div>
+        <div id="kpiMaxUpLbl" class="dev-kpi-lbl">Max Steigung (Fit)</div>
       </div>
       <div class="dev-kpi-box">
         <div id="kpiCursor" class="dev-kpi-val" style="color:#ffd600;">Tippen/Hover</div>
@@ -393,6 +459,24 @@
 
     <div class="chart-wrap">
       <canvas id="telemetryChart"></canvas>
+    </div>
+
+    <!-- X-ACHSEN-BEREICHSAUSWAHL (NUR NICHT-LIVE) -->
+    <div id="rangePanel" class="range-panel">
+      <div class="range-meta">
+        <span id="rangeInfo" class="range-info">🔎 Gesamte Tour</span>
+        <div class="range-actions">
+          <button id="btnRangeLeft" class="range-btn" onclick="shiftRangeWindow(-1)" title="Ausschnitt nach links verschieben" disabled>◀</button>
+          <button id="btnRangeRight" class="range-btn" onclick="shiftRangeWindow(1)" title="Ausschnitt nach rechts verschieben" disabled>▶</button>
+          <button id="btnRangeReset" class="range-btn" onclick="resetChartRange(true)" title="Gesamte Tour anzeigen" disabled>↺ Alle</button>
+        </div>
+      </div>
+      <div class="dual-slider">
+        <div class="dual-slider-track"></div>
+        <div id="rangeFill" class="dual-slider-fill" style="left:0%; width:100%;"></div>
+        <input id="rangeStartInput" type="range" min="0" max="1" value="0" step="1" oninput="onRangeSliderInput('start')" onchange="onRangeSliderCommit()" aria-label="Ausschnitt Start">
+        <input id="rangeEndInput" type="range" min="0" max="1" value="1" step="1" oninput="onRangeSliderInput('end')" onchange="onRangeSliderCommit()" aria-label="Ausschnitt Ende">
+      </div>
     </div>
   </div>
 
@@ -494,12 +578,15 @@
     let currentTrackBounds = null;
     let statsCollapsed = false;
 
-    // Telemetrie-Daten, Skalierung & Kurvenfit
+    // Telemetrie-Daten, Skalierung, Kurvenfit & X-Achsen-Bereich
     let devDrawerOpen = false;
     let telemetryChart = null;
     let chartPoints = [];
-    let dacZoomActive = true;       // true = Fokus auf 1.3–2.0V, false = 0–3.3V
-    let tiltSmoothMode = 'normal';  // 'normal' | 'strong' | 'raw'
+    let dacZoomActive = true;        // true = Fokus auf 1.3–2.0V, false = 0–3.3V
+    let tiltSmoothEnabled = true;    // true = mittlere LOESS-Glättung, false = Rohdaten
+    let rangeStartIdx = 0;
+    let rangeEndIdx = -1;
+    let rangeMapTimer = null;
 
     // Eigener Standort & Live-Navigation
     let navActive = false;
@@ -530,7 +617,7 @@
     window.addEventListener('resize', updateFloatingBarsPosition);
 
     function updateFloatingBarsPosition() {
-      const offset = (devDrawerOpen && window.innerWidth < 768) ? 'calc(48dvh + 10px)' : '';
+      const offset = (devDrawerOpen && window.innerWidth < 768) ? 'calc(52dvh + 10px)' : '';
       document.getElementById('fabBar').style.bottom = offset;
       document.getElementById('layerBar').style.bottom = offset;
     }
@@ -539,7 +626,7 @@
       const w = window.innerWidth;
       const h = window.innerHeight;
       if (w >= 768) {
-        const bottomPad = devDrawerOpen ? Math.min(360, Math.round(h * 0.42)) : 40;
+        const bottomPad = devDrawerOpen ? Math.min(410, Math.round(h * 0.48)) : 40;
         return {
           paddingTopLeft: [430, 35],
           paddingBottomRight: [35, bottomPad],
@@ -547,7 +634,7 @@
         };
       }
       const topPad = statsCollapsed ? 85 : 155;
-      const bottomPad = devDrawerOpen ? Math.min(280, Math.round(h * 0.45)) : 55;
+      const bottomPad = devDrawerOpen ? Math.min(320, Math.round(h * 0.50)) : 55;
       return {
         paddingTopLeft: [20, topPad],
         paddingBottomRight: [20, bottomPad],
@@ -621,11 +708,11 @@
     // =====================================================
     // LOESS-KURVENFIT (STEIGUNGS-GLÄTTUNG) & HEATMAP-FARBEN
     // =====================================================
-    function computeTiltCurveFit(points, mode) {
+    function computeTiltCurveFit(points, enabled = true) {
       const n = points.length;
       if (n === 0) return;
 
-      if (mode === 'raw' || n < 3) {
+      if (!enabled || n < 3) {
         for (let i = 0; i < n; i++) {
           points[i].tltFit = points[i].tlt;
         }
@@ -646,11 +733,11 @@
         med[i] = neighbors[Math.floor(neighbors.length / 2)];
       }
 
-      // 2. Stufe: Gauß-gewichtete lokale lineare Regression (LOESS 1. Ordnung)
-      const winRadius = mode === 'strong' ? 14 : 6;
-      const sigmaIdx = mode === 'strong' ? 6.0 : 2.8;
-      const maxDtSec = mode === 'strong' ? 120 : 90;
-      const tauSec = mode === 'strong' ? 50.0 : 25.0;
+      // 2. Stufe: Gauß-gewichtete lokale lineare Regression (mittlere LOESS-Glättung 1. Ordnung)
+      const winRadius = 6;
+      const sigmaIdx = 2.8;
+      const maxDtSec = 90;
+      const tauSec = 25.0;
 
       for (let i = 0; i < n; i++) {
         let s0 = 0, s1 = 0, s2 = 0, y0 = 0, y1 = 0;
@@ -779,11 +866,238 @@
       renderRouteSegments(chartPoints);
     }
 
+    // =====================================================
+    // X-ACHSEN-BEREICHSAUSWAHL & KARTEN-SYNCHRONISATION
+    // =====================================================
+    function getActiveRangeBounds() {
+      const n = chartPoints.length;
+      if (n === 0) return { start: 0, end: -1, filtered: false };
+      if (currentMode === 'live' || n < 2) {
+        return { start: 0, end: n - 1, filtered: false };
+      }
+      const s = Math.max(0, Math.min(rangeStartIdx, n - 2));
+      const rawEnd = rangeEndIdx < 0 ? n - 1 : rangeEndIdx;
+      const e = Math.max(s + 1, Math.min(rawEnd, n - 1));
+      return { start: s, end: e, filtered: (s > 0 || e < n - 1) };
+    }
+
+    function getActivePoints() {
+      const { start, end } = getActiveRangeBounds();
+      if (end < start || chartPoints.length === 0) return [];
+      return chartPoints.slice(start, end + 1);
+    }
+
+    function syncRangePanelUI() {
+      const titleEl = document.getElementById('devDrawerTitle');
+      if (titleEl) {
+        titleEl.textContent = currentMode === 'live' ? 'Telemetrie (Live)' : 'Telemetrie (Tour)';
+      }
+
+      const panel = document.getElementById('rangePanel');
+      if (!panel) return;
+
+      const canFilter = (currentMode !== 'live' && chartPoints.length >= 2);
+      panel.classList.toggle('visible', canFilter);
+      if (!canFilter) return;
+
+      const maxIdx = chartPoints.length - 1;
+      const { start, end, filtered } = getActiveRangeBounds();
+      rangeStartIdx = start;
+      rangeEndIdx = end;
+
+      const startInput = document.getElementById('rangeStartInput');
+      const endInput = document.getElementById('rangeEndInput');
+      startInput.min = 0;
+      startInput.max = maxIdx;
+      startInput.value = start;
+      endInput.min = 0;
+      endInput.max = maxIdx;
+      endInput.value = end;
+
+      // Linken Griff nach vorne holen, falls beide ganz rechts stehen
+      startInput.style.zIndex = (start >= maxIdx - 1) ? 5 : 3;
+      endInput.style.zIndex = 4;
+
+      const pctStart = (start / maxIdx) * 100;
+      const pctEnd = (end / maxIdx) * 100;
+      const fill = document.getElementById('rangeFill');
+      fill.style.left = `${pctStart}%`;
+      fill.style.width = `${Math.max(0.5, pctEnd - pctStart)}%`;
+
+      const t1 = new Date(chartPoints[start].ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      const t2 = new Date(chartPoints[end].ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+
+      let sliceKm = 0;
+      for (let i = start + 1; i <= end; i++) {
+        const d = haversineKm(chartPoints[i - 1].lat, chartPoints[i - 1].lon, chartPoints[i].lat, chartPoints[i].lon);
+        if (d < 0.5) sliceKm += d;
+      }
+
+      const infoEl = document.getElementById('rangeInfo');
+      if (filtered) {
+        infoEl.textContent = `🔎 ${t1}–${t2} • ${sliceKm.toFixed(2)} km (${end - start + 1} Pkt.)`;
+      } else {
+        infoEl.textContent = `🔎 Gesamte Tour: ${t1}–${t2} (${chartPoints.length} Pkt.)`;
+      }
+
+      document.getElementById('btnRangeLeft').disabled = !filtered || start <= 0;
+      document.getElementById('btnRangeRight').disabled = !filtered || end >= maxIdx;
+      const resetBtn = document.getElementById('btnRangeReset');
+      resetBtn.disabled = !filtered;
+      resetBtn.classList.toggle('active', filtered);
+    }
+
+    function onRangeSliderInput(which) {
+      if (chartPoints.length < 2 || currentMode === 'live') return;
+
+      const startInput = document.getElementById('rangeStartInput');
+      const endInput = document.getElementById('rangeEndInput');
+      let s = Number(startInput.value);
+      let e = Number(endInput.value);
+
+      if (which === 'start' && s >= e) {
+        s = Math.max(0, e - 1);
+        startInput.value = s;
+      } else if (which === 'end' && e <= s) {
+        e = Math.min(chartPoints.length - 1, s + 1);
+        endInput.value = e;
+      }
+
+      rangeStartIdx = s;
+      rangeEndIdx = e;
+
+      if (pinnedChartIndex !== null && (pinnedChartIndex < s || pinnedChartIndex > e)) {
+        pinnedChartIndex = null;
+        clearChartHighlight();
+      }
+
+      syncRangePanelUI();
+      updateChartUI();
+      scheduleRangeMapUpdate(false);
+    }
+
+    function onRangeSliderCommit() {
+      if (chartPoints.length < 2 || currentMode === 'live') return;
+      if (rangeMapTimer) {
+        clearTimeout(rangeMapTimer);
+        rangeMapTimer = null;
+      }
+      applyRangeToMap(true);
+    }
+
+    function scheduleRangeMapUpdate(fitView) {
+      if (rangeMapTimer) return;
+      rangeMapTimer = setTimeout(() => {
+        rangeMapTimer = null;
+        applyRangeToMap(fitView);
+      }, 60);
+    }
+
+    function applyRangeToMap(fitView) {
+      renderRouteSegments(chartPoints);
+      const activePts = getActivePoints();
+      currentTrackBounds = computeCleanTrackBounds(activePts.length > 0 ? activePts : chartPoints);
+      if (fitView && currentTrackBounds) {
+        map.fitBounds(currentTrackBounds, getFitPadding());
+      }
+    }
+
+    function shiftRangeWindow(dir) {
+      if (chartPoints.length < 2 || currentMode === 'live') return;
+      const { start, end, filtered } = getActiveRangeBounds();
+      if (!filtered) return;
+
+      const maxIdx = chartPoints.length - 1;
+      const span = end - start;
+      const step = Math.max(1, Math.round(span * 0.25));
+
+      let newStart = start + dir * step;
+      let newEnd = end + dir * step;
+
+      if (newStart < 0) {
+        newStart = 0;
+        newEnd = Math.min(maxIdx, span);
+      }
+      if (newEnd > maxIdx) {
+        newEnd = maxIdx;
+        newStart = Math.max(0, maxIdx - span);
+      }
+
+      rangeStartIdx = newStart;
+      rangeEndIdx = newEnd;
+
+      if (pinnedChartIndex !== null && (pinnedChartIndex < newStart || pinnedChartIndex > newEnd)) {
+        pinnedChartIndex = null;
+        clearChartHighlight();
+      }
+
+      syncRangePanelUI();
+      updateChartUI();
+      applyRangeToMap(true);
+    }
+
+    function resetChartRange(fitView = true) {
+      rangeStartIdx = 0;
+      rangeEndIdx = chartPoints.length > 0 ? chartPoints.length - 1 : -1;
+      syncRangePanelUI();
+      if (telemetryChart) updateChartUI();
+      if (chartPoints.length > 0 && currentMode !== 'live') {
+        applyRangeToMap(fitView);
+      }
+    }
+
     function renderRouteSegments(points) {
       routeLayerGroup.clearLayers();
       if (!points || points.length < 2) return;
 
-      for (let i = 1; i < points.length; i++) {
+      const { start, end, filtered } = getActiveRangeBounds();
+
+      // 1. Bei aktivem Ausschnitt: gesamte Tour als dezente Kontextlinie im Hintergrund
+      if (filtered) {
+        let bgChunk = [[points[0].lat, points[0].lon]];
+        for (let i = 1; i < points.length; i++) {
+          const segKm = haversineKm(points[i - 1].lat, points[i - 1].lon, points[i].lat, points[i].lon);
+          if (segKm < 0.5) {
+            bgChunk.push([points[i].lat, points[i].lon]);
+          } else {
+            if (bgChunk.length >= 2) {
+              L.polyline(bgChunk, {
+                color: '#b0bec5', weight: 3, opacity: 0.35, dashArray: '5, 6', interactive: false
+              }).addTo(routeLayerGroup);
+            }
+            bgChunk = [[points[i].lat, points[i].lon]];
+          }
+        }
+        if (bgChunk.length >= 2) {
+          L.polyline(bgChunk, {
+            color: '#b0bec5', weight: 3, opacity: 0.35, dashArray: '5, 6', interactive: false
+          }).addTo(routeLayerGroup);
+        }
+
+        // Weißer Kontrast-Halo unter dem gewählten Abschnitt
+        let haloChunk = [[points[start].lat, points[start].lon]];
+        for (let i = start + 1; i <= end; i++) {
+          const segKm = haversineKm(points[i - 1].lat, points[i - 1].lon, points[i].lat, points[i].lon);
+          if (segKm < 0.5) {
+            haloChunk.push([points[i].lat, points[i].lon]);
+          } else {
+            if (haloChunk.length >= 2) {
+              L.polyline(haloChunk, {
+                color: '#ffffff', weight: 9, opacity: 0.45, interactive: false
+              }).addTo(routeLayerGroup);
+            }
+            haloChunk = [[points[i].lat, points[i].lon]];
+          }
+        }
+        if (haloChunk.length >= 2) {
+          L.polyline(haloChunk, {
+            color: '#ffffff', weight: 9, opacity: 0.45, interactive: false
+          }).addTo(routeLayerGroup);
+        }
+      }
+
+      // 2. Farbige, anklickbare Segmente für den aktiven Bereich
+      for (let i = start + 1; i <= end; i++) {
         const p1 = points[i - 1];
         const p2 = points[i];
         const segKm = haversineKm(p1.lat, p1.lon, p2.lat, p2.lon);
@@ -794,15 +1108,18 @@
             hour: '2-digit', minute: '2-digit', second: '2-digit'
           });
           const fitVal = typeof p2.tltFit === 'number' ? p2.tltFit : p2.tlt;
+          const tiltHtml = tiltSmoothEnabled
+            ? `Steigung (Fit): ${fitVal.toFixed(1)}° <span style="color:#888;">(Roh: ${p2.tlt.toFixed(1)}°)</span>`
+            : `Steigung (Roh): ${p2.tlt.toFixed(1)}°`;
           const ptIdx = i;
 
           const segLine = L.polyline([[p1.lat, p1.lon], [p2.lat, p2.lon]], {
-            color: segColor, weight: 5, opacity: 0.9
+            color: segColor, weight: filtered ? 5.5 : 5, opacity: filtered ? 0.96 : 0.9
           }).bindPopup(
             `<b>🕒 ${tStr} Uhr</b><br>` +
             `Speed: ${p2.spd.toFixed(1)} km/h<br>` +
             `DAC: ${p2.dac.toFixed(2)} V<br>` +
-            `Steigung (Fit): ${fitVal.toFixed(1)}° <span style="color:#888;">(Roh: ${p2.tlt.toFixed(1)}°)</span><br>` +
+            `${tiltHtml}<br>` +
             `Modus: ${p2.cr ? 'Tempomat' : 'Manuell'}<br>` +
             `Höhe: ${Math.round(p2.alt)} m`
           );
@@ -814,6 +1131,40 @@
           segLine.addTo(routeLayerGroup);
         }
       }
+
+      // 3. Ausschnitt-Grenzen (A / B) auf der Karte markieren
+      if (filtered) {
+        const tA = new Date(points[start].ts * 1000).toLocaleTimeString('de-DE', {
+          hour: '2-digit', minute: '2-digit', second: '2-digit'
+        });
+        const tB = new Date(points[end].ts * 1000).toLocaleTimeString('de-DE', {
+          hour: '2-digit', minute: '2-digit', second: '2-digit'
+        });
+
+        const pinA = L.marker([points[start].lat, points[start].lon], { icon: makePin('A', '#00acc1'), zIndexOffset: 1500 })
+          .bindPopup(`<b>Ausschnitt-Start (A)</b><br>${tA} Uhr`);
+        pinA.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          focusChartPointFromMap(start);
+        });
+        pinA.addTo(routeLayerGroup);
+
+        const pinB = L.marker([points[end].lat, points[end].lon], { icon: makePin('B', '#00acc1'), zIndexOffset: 1500 })
+          .bindPopup(`<b>Ausschnitt-Ende (B)</b><br>${tB} Uhr`);
+        pinB.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          focusChartPointFromMap(end);
+        });
+        pinB.addTo(routeLayerGroup);
+      }
+
+      // 4. Tour-Pins außerhalb des gewählten Bereichs dezent abblenden
+      markerLayerGroup.eachLayer(layer => {
+        if (typeof layer._trackIdx === 'number' && typeof layer.setOpacity === 'function') {
+          const inRange = !filtered || (layer._trackIdx >= start && layer._trackIdx <= end);
+          layer.setOpacity(inRange ? 1 : 0.25);
+        }
+      });
     }
 
     // =====================================================
@@ -845,27 +1196,31 @@
       document.getElementById('kpiCursor').textContent = chartPoints.length > 0 ? 'Tippen/Hover' : 'Keine Daten';
     }
 
-    async function focusChartPointFromMap(idx) {
-      if (idx < 0 || idx >= chartPoints.length) return;
-      pinnedChartIndex = idx;
+    async function focusChartPointFromMap(globalIdx) {
+      if (globalIdx < 0 || globalIdx >= chartPoints.length) return;
+      pinnedChartIndex = globalIdx;
 
       if (!devDrawerOpen) {
         await toggleDevDrawer();
       }
       if (!telemetryChart) return;
 
-      const pt = chartPoints[idx];
+      const pt = chartPoints[globalIdx];
       showHoverMarkerAtPoint(pt);
+
+      const { start, end } = getActiveRangeBounds();
+      const localIdx = globalIdx - start;
+      if (localIdx < 0 || localIdx > (end - start)) return;
 
       const activeEls = [];
       telemetryChart.data.datasets.forEach((_, dsIdx) => {
         if (telemetryChart.isDatasetVisible(dsIdx) && dsIdx !== 4) {
-          activeEls.push({ datasetIndex: dsIdx, index: idx });
+          activeEls.push({ datasetIndex: dsIdx, index: localIdx });
         }
       });
 
       const meta = telemetryChart.getDatasetMeta(1);
-      const el = meta && meta.data ? meta.data[idx] : null;
+      const el = meta && meta.data ? meta.data[localIdx] : null;
       const ptPos = el ? { x: el.x, y: el.y } : { x: 0, y: 0 };
 
       telemetryChart.setActiveElements(activeEls);
@@ -978,10 +1333,11 @@
           interaction: { mode: 'index', intersect: false },
           onClick: (event, elements) => {
             if (elements && elements.length > 0) {
-              const idx = elements[0].index;
-              const pt = chartPoints[idx];
+              const { start } = getActiveRangeBounds();
+              const globalIdx = start + elements[0].index;
+              const pt = chartPoints[globalIdx];
               if (pt) {
-                pinnedChartIndex = idx;
+                pinnedChartIndex = globalIdx;
                 showHoverMarkerAtPoint(pt);
                 if (!map.getBounds().pad(-0.15).contains([pt.lat, pt.lon])) {
                   map.panTo([pt.lat, pt.lon]);
@@ -999,14 +1355,16 @@
               callbacks: {
                 afterBody: (items) => {
                   if (!items || items.length === 0) return '';
-                  const idx = items[0].dataIndex;
-                  const pt = chartPoints[idx];
+                  const { start } = getActiveRangeBounds();
+                  const globalIdx = start + items[0].dataIndex;
+                  const pt = chartPoints[globalIdx];
                   if (!pt) return '';
                   showHoverMarkerAtPoint(pt);
-                  return [
-                    `DAC: ${pt.dac.toFixed(2)} V (${pt.cr ? 'Tempomat' : 'Manuell'})`,
-                    `Steigung Roh: ${pt.tlt.toFixed(1)}°`
-                  ];
+                  const lines = [`DAC: ${pt.dac.toFixed(2)} V (${pt.cr ? 'Tempomat' : 'Manuell'})`];
+                  if (tiltSmoothEnabled) {
+                    lines.push(`Steigung Roh: ${pt.tlt.toFixed(1)}°`);
+                  }
+                  return lines;
                 }
               }
             }
@@ -1063,23 +1421,24 @@
       updateChartUI();
     }
 
-    function cycleTiltSmooth() {
-      const order = ['normal', 'strong', 'raw'];
-      const labels = {
-        normal: '〰️ Fit: Normal',
-        strong: '〰️ Fit: Stark',
-        raw: '〰️ Rohdaten'
-      };
-      const nextIdx = (order.indexOf(tiltSmoothMode) + 1) % order.length;
-      tiltSmoothMode = order[nextIdx];
+    function toggleTiltSmooth() {
+      tiltSmoothEnabled = !tiltSmoothEnabled;
 
       const btn = document.getElementById('btnTiltSmooth');
-      btn.textContent = labels[tiltSmoothMode];
-      btn.classList.toggle('on-tool', tiltSmoothMode !== 'raw');
+      btn.textContent = tiltSmoothEnabled ? '〰️ Glättung: An' : '〰️ Rohdaten';
+      btn.classList.toggle('on-tool', tiltSmoothEnabled);
 
-      computeTiltCurveFit(chartPoints, tiltSmoothMode);
+      const kpiLbl = document.getElementById('kpiMaxUpLbl');
+      if (kpiLbl) {
+        kpiLbl.textContent = tiltSmoothEnabled ? 'Max Steigung (Fit)' : 'Max Steigung (Roh)';
+      }
+
+      computeTiltCurveFit(chartPoints, tiltSmoothEnabled);
       if (routeColorMode === 'tilt') {
         renderRouteSegments(chartPoints);
+      }
+      if (currentMode === 'live') {
+        updateLiveHud();
       }
       updateChartUI();
     }
@@ -1091,7 +1450,7 @@
       telemetryChart.setDatasetVisibility(idx, isVisible);
 
       if (idx === 1) {
-        telemetryChart.setDatasetVisibility(4, isVisible && tiltSmoothMode !== 'raw');
+        telemetryChart.setDatasetVisibility(4, isVisible && tiltSmoothEnabled);
       }
 
       const btnIds = ['btnSeriesDac', 'btnSeriesTilt', 'btnSeriesSpd', 'btnSeriesAlt'];
@@ -1128,6 +1487,7 @@
         clearChartHighlight();
       } else {
         if (!telemetryChart) initTelemetryChart();
+        syncRangePanelUI();
         if (currentMode === 'live') {
           await syncLiveTrackAndTelemetry();
         } else {
@@ -1139,8 +1499,10 @@
     function updateChartUI() {
       if (!telemetryChart) return;
 
-      computeTiltCurveFit(chartPoints, tiltSmoothMode);
+      computeTiltCurveFit(chartPoints, tiltSmoothEnabled);
+      syncRangePanelUI();
 
+      const viewPoints = getActivePoints();
       const labels = [];
       const dacData = [];
       const tiltFitData = [];
@@ -1158,7 +1520,7 @@
       let maxTiltFit = -Infinity;
       let maxSpeedVal = 0;
 
-      for (const p of chartPoints) {
+      for (const p of viewPoints) {
         const d = new Date(p.ts * 1000);
         labels.push(d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
 
@@ -1200,7 +1562,7 @@
         telemetryChart.options.scales.yDac.max = 3.3;
       }
 
-      // Dynamische Y-Achsenskalierung für die geglättete Steigung
+      // Dynamische Y-Achsenskalierung für Steigung / Speed
       const showTilt = telemetryChart.isDatasetVisible(1);
       const showSpd = telemetryChart.isDatasetVisible(2);
       if (showTilt && minTiltFit !== Infinity) {
@@ -1225,7 +1587,8 @@
         telemetryChart.options.scales.yTilt.max = 8;
       }
 
-      telemetryChart.setDatasetVisibility(4, showTilt && tiltSmoothMode !== 'raw');
+      telemetryChart.data.datasets[1].label = tiltSmoothEnabled ? 'Steigung Fit (°)' : 'Steigung Roh (°)';
+      telemetryChart.setDatasetVisibility(4, showTilt && tiltSmoothEnabled);
 
       telemetryChart.data.labels = labels;
       telemetryChart.data.datasets[0].data = dacData;
@@ -1236,14 +1599,14 @@
       telemetryChart.update('none');
 
       document.getElementById('kpiAvgDac').textContent = cruiseCnt > 0 ? `${(sumCruiseDac / cruiseCnt).toFixed(2)} V` : '-- V';
-      document.getElementById('kpiMaxDac').textContent = chartPoints.length > 0 ? `${maxDac.toFixed(2)} V` : '-- V';
+      document.getElementById('kpiMaxDac').textContent = viewPoints.length > 0 ? `${maxDac.toFixed(2)} V` : '-- V';
       document.getElementById('kpiMaxUp').textContent =
-        chartPoints.length > 0 && maxTiltFit > -90 ? `${maxTiltFit.toFixed(1)} °` : '-- °';
+        viewPoints.length > 0 && maxTiltFit > -90 ? `${maxTiltFit.toFixed(1)} °` : '-- °';
 
       if (pinnedChartIndex !== null && chartPoints[pinnedChartIndex]) {
         showHoverMarkerAtPoint(chartPoints[pinnedChartIndex]);
       } else {
-        document.getElementById('kpiCursor').textContent = chartPoints.length > 0 ? 'Tippen/Hover' : 'Keine Daten';
+        document.getElementById('kpiCursor').textContent = viewPoints.length > 0 ? 'Tippen/Hover' : 'Keine Daten';
       }
     }
 
@@ -1331,9 +1694,12 @@
       currentTrackBounds = null;
       pinnedChartIndex = null;
       chartPoints = [];
+      rangeStartIdx = 0;
+      rangeEndIdx = -1;
       routeLayerGroup.clearLayers();
       markerLayerGroup.clearLayers();
       clearChartHighlight();
+      syncRangePanelUI();
       if (devDrawerOpen) updateChartUI();
     }
 
@@ -1562,7 +1928,10 @@
       const navBanner = document.getElementById('navBanner');
 
       pinnedChartIndex = null;
+      rangeStartIdx = 0;
+      rangeEndIdx = -1;
       clearChartHighlight();
+      syncRangePanelUI();
 
       statsCollapsed = false;
       toggleBtn.style.display = 'inline-block';
@@ -1585,6 +1954,7 @@
         autoFollow = true;
         document.getElementById('followBtn').classList.add('active');
         chartPoints = [];
+        syncRangePanelUI();
         fetchLiveStatus();
         syncLiveTrackAndTelemetry();
       } else {
@@ -1648,7 +2018,7 @@
         }
 
         chartPoints = loaded;
-        computeTiltCurveFit(chartPoints, tiltSmoothMode);
+        computeTiltCurveFit(chartPoints, tiltSmoothEnabled);
         renderRouteSegments(chartPoints);
         if (devDrawerOpen && telemetryChart) {
           updateChartUI();
@@ -1699,8 +2069,22 @@
           return;
         }
 
-        computeTiltCurveFit(points, tiltSmoothMode);
+        const prevLen = chartPoints.length;
+        const wasFiltered = silentUpdate && prevLen >= 2 &&
+                            (rangeStartIdx > 0 || (rangeEndIdx >= 0 && rangeEndIdx < prevLen - 1));
+
+        computeTiltCurveFit(points, tiltSmoothEnabled);
         chartPoints = points;
+
+        if (!wasFiltered) {
+          rangeStartIdx = 0;
+          rangeEndIdx = points.length - 1;
+        } else {
+          rangeStartIdx = Math.max(0, Math.min(rangeStartIdx, points.length - 2));
+          rangeEndIdx = Math.max(rangeStartIdx + 1, Math.min(rangeEndIdx, points.length - 1));
+        }
+
+        syncRangePanelUI();
         if (devDrawerOpen && telemetryChart) updateChartUI();
 
         let gpsDistKm = 0;
@@ -1763,9 +2147,10 @@
             pauseSec += dt;
             pauseCount++;
             const tStart = new Date(p1.ts * 1000).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
-            L.marker([p1.lat, p1.lon], { icon: makePin('🍺', '#fb8c00') })
-              .bindPopup(`<b>Pause (${formatDuration(dt)})</b><br>ab ${tStart} Uhr`)
-              .addTo(markerLayerGroup);
+            const pauseMarker = L.marker([p1.lat, p1.lon], { icon: makePin('🍺', '#fb8c00') })
+              .bindPopup(`<b>Pause (${formatDuration(dt)})</b><br>ab ${tStart} Uhr`);
+            pauseMarker._trackIdx = i - 1;
+            pauseMarker.addTo(markerLayerGroup);
           }
 
           if (p2.spd > maxSpeed) maxSpeed = p2.spd;
@@ -1799,8 +2184,6 @@
           }
         }
 
-        renderRouteSegments(points);
-
         if (minAlt === Infinity) {
           minAlt = 0;
           maxAlt = 0;
@@ -1813,6 +2196,7 @@
 
         const startMarker = L.marker([first.lat, first.lon], { icon: makePin('🟢', '#2e7d32') })
           .bindPopup(`<b>Tour-Start</b><br>${startStr} Uhr`);
+        startMarker._trackIdx = 0;
         startMarker.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
           focusChartPointFromMap(0);
@@ -1822,6 +2206,7 @@
         if (points.length > 1) {
           const endMarker = L.marker([last.lat, last.lon], { icon: makePin('🏁', '#c62828') })
             .bindPopup(`<b>Tour-Ende</b><br>${endStr} Uhr`);
+          endMarker._trackIdx = points.length - 1;
           endMarker.on('click', (e) => {
             L.DomEvent.stopPropagation(e);
             focusChartPointFromMap(points.length - 1);
@@ -1829,7 +2214,10 @@
           endMarker.addTo(markerLayerGroup);
         }
 
-        currentTrackBounds = computeCleanTrackBounds(points);
+        renderRouteSegments(points);
+
+        const activePts = getActivePoints();
+        currentTrackBounds = computeCleanTrackBounds(activePts.length > 0 ? activePts : points);
         if (!silentUpdate && currentTrackBounds) {
           map.fitBounds(currentTrackBounds, getFitPadding());
         }
