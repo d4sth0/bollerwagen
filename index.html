@@ -567,8 +567,6 @@
       });
     }
 
-    let liveMarker = null;
-    let chartHoverMarker = null;
    let liveMarker = null;
     let chartHoverMarker = null;
     let pinnedChartTs = null;
@@ -766,61 +764,6 @@
       const sigmaIdx  = isHighRes ? 4.2 : 2.8;
       const maxDtSec  = isHighRes ? 15.0 : 90.0;
       const tauSec    = isHighRes ? 3.2 : 25.0;
-
-      for (let i = 0; i < n; i++) {
-        let s0 = 0, s1 = 0, s2 = 0, y0 = 0, y1 = 0;
-        const tCenter = points[i].ts;
-
-        const jStart = Math.max(0, i - winRadius);
-        const jEnd = Math.min(n - 1, i + winRadius);
-
-        for (let j = jStart; j <= jEnd; j++) {
-          const dt = points[j].ts - tCenter;
-          if (Math.abs(dt) > maxDtSec) continue;
-
-          const dx = j - i;
-          const wIdx = Math.exp(-(dx * dx) / (2 * sigmaIdx * sigmaIdx));
-          const wTime = Math.exp(-(dt * dt) / (2 * tauSec * tauSec));
-          const w = wIdx * wTime;
-
-          const val = med[j];
-          s0 += w;
-          s1 += w * dx;
-          s2 += w * dx * dx;
-          y0 += w * val;
-          y1 += w * dx * val;
-        }
-
-        const denom = s0 * s2 - s1 * s1;
-        if (Math.abs(denom) > 1e-7) {
-          points[i].tltFit = (s2 * y0 - s1 * y1) / denom;
-        } else if (s0 > 0) {
-          points[i].tltFit = y0 / s0;
-        } else {
-          points[i].tltFit = med[i];
-        }
-      }
-    }
-
-      // 1. Stufe: 3-Punkte-Medianfilter innerhalb zusammenhängender Fahrsegmente (eliminiert Schlagloch-Spikes)
-      const med = new Array(n);
-      for (let i = 0; i < n; i++) {
-        const neighbors = [points[i].tlt];
-        if (i > 0 && Math.abs(points[i].ts - points[i - 1].ts) <= 45) {
-          neighbors.push(points[i - 1].tlt);
-        }
-        if (i + 1 < n && Math.abs(points[i + 1].ts - points[i].ts) <= 45) {
-          neighbors.push(points[i + 1].tlt);
-        }
-        neighbors.sort((a, b) => a - b);
-        med[i] = neighbors[Math.floor(neighbors.length / 2)];
-      }
-
-      // 2. Stufe: Gauß-gewichtete lokale lineare Regression (mittlere LOESS-Glättung 1. Ordnung)
-      const winRadius = 6;
-      const sigmaIdx = 2.8;
-      const maxDtSec = 90;
-      const tauSec = 25.0;
 
       for (let i = 0; i < n; i++) {
         let s0 = 0, s1 = 0, s2 = 0, y0 = 0, y1 = 0;
@@ -1388,9 +1331,11 @@
       return reduced;
     }
 
-    async function syncTelemetryIncremental(dateKey, fullReload = false) {
+    async function syncTelemetryIncremental(dateKey, fullReload = false, forceRender = false) {
       if (!devDrawerOpen || !dateKey || isSyncingTelem) return;
       isSyncingTelem = true;
+
+      let addedNewTelem = false;
 
       try {
         if (fullReload || activeTelemDateKey !== dateKey) {
@@ -1398,13 +1343,14 @@
           lastTelemKey = 0;
           telemHasHighRes = false;
           activeTelemDateKey = dateKey;
+          forceRender = true;
         }
 
         const query = lastTelemKey > 0
-          ? `?orderBy=%22$key%22&startAt=%22${lastTelemKey + 1}%22&t=${Date.now()}`
-          : `?t=${Date.now()}`;
+          ? `?orderBy=%22$key%22&startAt=%22${lastTelemKey + 1}%22`
+          : ``;
 
-        const res = await fetch(`${BASE_URL}/telemetry/${dateKey}.json${query}`);
+        const res = await fetch(`${BASE_URL}/telemetry/${dateKey}.json${query}`, { cache: 'no-store' });
         if (res.ok) {
           const raw = await res.json();
           const expectedKey = (currentMode === 'live') ? getTodayKey() : currentMode;
@@ -1428,6 +1374,7 @@
                 cr: Number(row.c ?? row.cr ?? 0) === 1
               });
               lastTelemKey = tsMs;
+              addedNewTelem = true;
             }
             if (telemPoints.length > 0) {
               telemHasHighRes = true;
@@ -1439,10 +1386,12 @@
         isSyncingTelem = false;
       }
 
-      if (telemHasHighRes) {
-        attachGeoToTelemetry(telemPoints, trackPoints);
+      if (addedNewTelem || forceRender) {
+        if (telemHasHighRes) {
+          attachGeoToTelemetry(telemPoints, trackPoints);
+        }
+        updateChartUI();
       }
-      updateChartUI();
     }
 
     async function focusChartPointFromMap(trackIdx) {
@@ -1783,7 +1732,7 @@
         if (!telemetryChart) initTelemetryChart();
         updateTimeWindowButtonUI();
         const dateKey = (currentMode === 'live') ? getTodayKey() : currentMode;
-        await syncTelemetryIncremental(dateKey, activeTelemDateKey !== dateKey);
+        await syncTelemetryIncremental(dateKey, activeTelemDateKey !== dateKey, true);
       }
     }
 
@@ -2297,10 +2246,10 @@
         }
 
         const query = lastTrackKey > 0
-          ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22&t=${Date.now()}`
-          : `?t=${Date.now()}`;
+          ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22`
+          : ``;
 
-        const res = await fetch(`${BASE_URL}/tracks/${todayKey}.json${query}`);
+        const res = await fetch(`${BASE_URL}/tracks/${todayKey}.json${query}`, { cache: 'no-store' });
         if (res.ok && currentMode === 'live') {
           const raw = await res.json();
           if (currentMode === 'live' && raw && typeof raw === 'object' && !raw.error) {
@@ -2339,7 +2288,7 @@
       }
 
       if (devDrawerOpen && currentMode === 'live') {
-        await syncTelemetryIncremental(todayKey, false);
+        await syncTelemetryIncremental(todayKey, false, addedNewTrack);
       }
     }
 
@@ -2577,10 +2526,15 @@
           document.getElementById('fAltRange').textContent = `${Math.round(minAlt)}–${Math.round(maxAlt)} m`;
 
           syncRangePanelUI();
+          const query = useIncremental
+          ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22`
+          : ``;
+
+        const res = await fetch(`${BASE_URL}/tracks/${dateKey}.json${query}`, { cache: 'no-store' });
         }
 
         if (devDrawerOpen) {
-          await syncTelemetryIncremental(dateKey, !silentUpdate);
+          await syncTelemetryIncremental(dateKey, !silentUpdate, addedNewTrack);
         }
       } catch (e) {
         if (!silentUpdate) resetHistoryStatsUI('Fehler beim Laden der Tour');
@@ -2598,9 +2552,10 @@
       dot.className = isLive ? 'dot live' : 'dot';
       txt.textContent = isLive ? 'Bollerwagen LIVE' : 'Offline (Letzter Ort)';
 
-      const latestArr = telemHasHighRes ? telemPoints : trackPoints;
+      const latestArr = (devDrawerOpen && telemHasHighRes) ? telemPoints : trackPoints;
       const lastPt = latestArr.length > 0 ? latestArr[latestArr.length - 1] : null;
-      const dispTilt = lastPt && typeof lastPt.tltFit === 'number'
+      const useFitTilt = lastPt && typeof lastPt.tltFit === 'number' && Math.abs(tsSec - lastPt.ts) <= 20;
+      const dispTilt = useFitTilt
         ? lastPt.tltFit
         : Number(lastLiveData.tilt ?? lastLiveData.tlt ?? 0);
 
