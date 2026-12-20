@@ -149,6 +149,7 @@
     .chip-btn.on-tilt { background: rgba(255, 82, 82, 0.18); color: #ff5252; border-color: #ff5252; }
     .chip-btn.on-spd { background: rgba(41, 182, 246, 0.18); color: #29b6f6; border-color: #29b6f6; }
     .chip-btn.on-alt { background: rgba(171, 71, 188, 0.22); color: #ce93d8; border-color: #ab47bc; }
+    .chip-btn.on-tgt { background: rgba(255, 214, 0, 0.18); color: #ffd600; border-color: #ffd600; }
     .chip-btn.on-tool { background: rgba(255, 214, 0, 0.16); color: #ffd600; border-color: rgba(255, 214, 0, 0.5); }
     .close-dev-btn {
       background: rgba(255,255,255,0.12); color: #fff; border: none; border-radius: 7px;
@@ -425,15 +426,17 @@
 
   <!-- ENTWICKLER-UNTERMENÜ: DAC-SPANNUNG VS. STEIGUNG -->
   <div id="devDrawer" class="dev-drawer">
-    <div class="dev-header">
-      <div id="devDrawerTitle" class="dev-title">Telemetrie (Live)</div>
+   <div class="dev-header">
+      <div id="devTitle" class="dev-title">Telemetrie</div>
       <div class="dev-controls">
         <button id="btnSeriesDac" class="chip-btn on-dac" onclick="toggleSeries(0)">DAC (V)</button>
         <button id="btnSeriesTilt" class="chip-btn on-tilt" onclick="toggleSeries(1)">Steigung (°)</button>
-        <button id="btnSeriesSpd" class="chip-btn" onclick="toggleSeries(2)">Speed (km/h)</button>
+        <button id="btnSeriesSpd" class="chip-btn" onclick="toggleSeries(2)">Ist-Speed</button>
+        <button id="btnSeriesTgt" class="chip-btn" onclick="toggleSeries(4)">Soll-Speed</button>
         <button id="btnSeriesAlt" class="chip-btn" onclick="toggleSeries(3)">Höhe (m)</button>
         <button id="btnDacZoom" class="chip-btn on-tool" onclick="toggleDacZoom()" title="Y-Achse DAC zwischen Arbeitsbereich (1.3–2.0V) und Gesamtbereich (0–3.3V) umschalten">🔍 DAC: 1.3–2.0V</button>
-        <button id="btnTiltSmooth" class="chip-btn on-tool" onclick="toggleTiltSmooth()" title="Zwischen geglätteter Steigung (LOESS) und Rohdaten umschalten">〰️ Glättung: An</button>
+        <button id="btnTiltSmooth" class="chip-btn on-tool" onclick="cycleTiltSmooth()" title="LOESS-Kurvenfit für die Steigung anpassen">〰️ Fit: Normal</button>
+        <button id="btnTimeWindow" class="chip-btn on-tool" onclick="cycleTimeWindow()" title="Zeitfenster im Diagramm umschalten">⏱️ 5 Min</button>
         <button class="close-dev-btn" onclick="toggleDevDrawer()">✕</button>
       </div>
     </div>
