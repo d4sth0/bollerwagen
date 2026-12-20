@@ -2307,10 +2307,10 @@
       try {
         const useIncremental = silentUpdate && activeTrackDateKey === dateKey && lastTrackKey > 0;
         const query = useIncremental
-          ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22&t=${Date.now()}`
-          : `?t=${Date.now()}`;
+          ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22`
+          : ``;
 
-        const res = await fetch(`${BASE_URL}/tracks/${dateKey}.json${query}`);
+        const res = await fetch(`${BASE_URL}/tracks/${dateKey}.json${query}`, { cache: 'no-store' });
         if (!res.ok) return;
         const raw = await res.json();
         if (currentMode !== dateKey) return;
@@ -2526,11 +2526,6 @@
           document.getElementById('fAltRange').textContent = `${Math.round(minAlt)}–${Math.round(maxAlt)} m`;
 
           syncRangePanelUI();
-          const query = useIncremental
-          ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22`
-          : ``;
-
-        const res = await fetch(`${BASE_URL}/tracks/${dateKey}.json${query}`, { cache: 'no-store' });
         }
 
         if (devDrawerOpen) {
