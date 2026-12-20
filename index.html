@@ -435,7 +435,7 @@
         <button id="btnSeriesTgt" class="chip-btn" onclick="toggleSeries(4)">Soll-Speed</button>
         <button id="btnSeriesAlt" class="chip-btn" onclick="toggleSeries(3)">Höhe (m)</button>
         <button id="btnDacZoom" class="chip-btn on-tool" onclick="toggleDacZoom()" title="Y-Achse DAC zwischen Arbeitsbereich (1.3–2.0V) und Gesamtbereich (0–3.3V) umschalten">🔍 DAC: 1.3–2.0V</button>
-        <button id="btnTiltSmooth" class="chip-btn on-tool" onclick="cycleTiltSmooth()" title="LOESS-Kurvenfit für die Steigung anpassen">〰️ Fit: Normal</button>
+        <button id="btnTiltSmooth" class="chip-btn on-tool" onclick="toggleTiltSmooth()" title="LOESS-Kurvenfit für die Steigung umschalten">〰️ Glättung: An</button>
         <button id="btnTimeWindow" class="chip-btn on-tool" onclick="cycleTimeWindow()" title="Zeitfenster im Diagramm umschalten">⏱️ 5 Min</button>
         <button class="close-dev-btn" onclick="toggleDevDrawer()">✕</button>
       </div>
@@ -569,7 +569,9 @@
 
     let liveMarker = null;
     let chartHoverMarker = null;
-    let pinnedChartIndex = null;
+   let liveMarker = null;
+    let chartHoverMarker = null;
+    let pinnedChartTs = null;
     let routeLayerGroup = L.layerGroup().addTo(map);
     let markerLayerGroup = L.layerGroup().addTo(map);
     let navLayerGroup = L.layerGroup().addTo(map);
@@ -584,11 +586,22 @@
     // Telemetrie-Daten, Skalierung, Kurvenfit & X-Achsen-Bereich
     let devDrawerOpen = false;
     let telemetryChart = null;
-    let chartPoints = [];
+    let trackPoints = [];            // 10s GPS-Punkte aus /tracks (Karte, Stats, Dual-Slider)
+    let telemPoints = [];            // 500ms Regler-Punkte aus /telemetry
+    let displayPoints = [];          // Aktuell im Chart gerenderte Punkte
+    let telemHasHighRes = false;     // true, sobald /telemetry-Daten vorliegen
+    let activeTrackDateKey = null;
+    let lastTrackKey = 0;            // Letzter geladener Sekunden-Key aus /tracks
+    let activeTelemDateKey = null;
+    let lastTelemKey = 0;            // Letzter geladener Millisekunden-Key aus /telemetry
+    let isSyncingLive = false;
+    let isSyncingTelem = false;
+
     let dacZoomActive = true;        // true = Fokus auf 1.3–2.0V, false = 0–3.3V
-    let tiltSmoothEnabled = true;    // true = mittlere LOESS-Glättung, false = Rohdaten
-    let rangeStartIdx = 0;
-    let rangeEndIdx = -1;
+    let tiltSmoothEnabled = true;    // true = LOESS-Glättung, false = Rohdaten
+    let timeWindowMode = '5m';       // Nur Live-Modus: '5m' | '15m' | 'all'
+    let rangeStartIdx = 0;           // Dual-Slider Startindex in trackPoints
+    let rangeEndIdx = -1;            // Dual-Slider Endindex in trackPoints
     let rangeMapTimer = null;
 
     // Eigener Standort & Live-Navigation
@@ -611,8 +624,8 @@
     });
 
     map.on('click', () => {
-      if (pinnedChartIndex !== null) {
-        pinnedChartIndex = null;
+      if (pinnedChartTs !== null) {
+        pinnedChartTs = null;
         clearChartHighlight();
       }
     });
@@ -721,6 +734,73 @@
         }
         return;
       }
+
+      // Abtastrate (500ms vs. 10s) automatisch anhand typischer Zeitdifferenz erkennen
+      const sampleStep = Math.max(1, Math.floor(n / 20));
+      const dts = [];
+      for (let i = 1; i < n; i += sampleStep) {
+        const dt = points[i].ts - points[i - 1].ts;
+        if (dt > 0.05 && dt < 60) dts.push(dt);
+      }
+      dts.sort((a, b) => a - b);
+      const medDt = dts.length > 0 ? dts[Math.floor(dts.length / 2)] : 10.0;
+      const isHighRes = medDt < 2.0;
+
+      // 1. Stufe: 3-Punkte-Medianfilter innerhalb zusammenhängender Segmente (eliminiert Schlagloch-Spikes)
+      const maxNeighborDt = isHighRes ? 5.0 : 45.0;
+      const med = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const neighbors = [points[i].tlt];
+        if (i > 0 && Math.abs(points[i].ts - points[i - 1].ts) <= maxNeighborDt) {
+          neighbors.push(points[i - 1].tlt);
+        }
+        if (i + 1 < n && Math.abs(points[i + 1].ts - points[i].ts) <= maxNeighborDt) {
+          neighbors.push(points[i + 1].tlt);
+        }
+        neighbors.sort((a, b) => a - b);
+        med[i] = neighbors[Math.floor(neighbors.length / 2)];
+      }
+
+      // 2. Stufe: Gauß-gewichtete lokale lineare Regression (LOESS 1. Ordnung)
+      const winRadius = isHighRes ? 10 : 6;
+      const sigmaIdx  = isHighRes ? 4.2 : 2.8;
+      const maxDtSec  = isHighRes ? 15.0 : 90.0;
+      const tauSec    = isHighRes ? 3.2 : 25.0;
+
+      for (let i = 0; i < n; i++) {
+        let s0 = 0, s1 = 0, s2 = 0, y0 = 0, y1 = 0;
+        const tCenter = points[i].ts;
+
+        const jStart = Math.max(0, i - winRadius);
+        const jEnd = Math.min(n - 1, i + winRadius);
+
+        for (let j = jStart; j <= jEnd; j++) {
+          const dt = points[j].ts - tCenter;
+          if (Math.abs(dt) > maxDtSec) continue;
+
+          const dx = j - i;
+          const wIdx = Math.exp(-(dx * dx) / (2 * sigmaIdx * sigmaIdx));
+          const wTime = Math.exp(-(dt * dt) / (2 * tauSec * tauSec));
+          const w = wIdx * wTime;
+
+          const val = med[j];
+          s0 += w;
+          s1 += w * dx;
+          s2 += w * dx * dx;
+          y0 += w * val;
+          y1 += w * dx * val;
+        }
+
+        const denom = s0 * s2 - s1 * s1;
+        if (Math.abs(denom) > 1e-7) {
+          points[i].tltFit = (s2 * y0 - s1 * y1) / denom;
+        } else if (s0 > 0) {
+          points[i].tltFit = y0 / s0;
+        } else {
+          points[i].tltFit = med[i];
+        }
+      }
+    }
 
       // 1. Stufe: 3-Punkte-Medianfilter innerhalb zusammenhängender Fahrsegmente (eliminiert Schlagloch-Spikes)
       const med = new Array(n);
@@ -866,14 +946,14 @@
     function onColorModeChange() {
       routeColorMode = document.getElementById('colorModeSelect').value;
       updateRouteLegendUI();
-      renderRouteSegments(chartPoints);
+      renderRouteSegments(trackPoints);
     }
 
     // =====================================================
     // X-ACHSEN-BEREICHSAUSWAHL & KARTEN-SYNCHRONISATION
     // =====================================================
     function getActiveRangeBounds() {
-      const n = chartPoints.length;
+      const n = trackPoints.length;
       if (n === 0) return { start: 0, end: -1, filtered: false };
       if (currentMode === 'live' || n < 2) {
         return { start: 0, end: n - 1, filtered: false };
@@ -884,26 +964,33 @@
       return { start: s, end: e, filtered: (s > 0 || e < n - 1) };
     }
 
-    function getActivePoints() {
+    function getActiveTrackPoints() {
       const { start, end } = getActiveRangeBounds();
-      if (end < start || chartPoints.length === 0) return [];
-      return chartPoints.slice(start, end + 1);
+      if (end < start || trackPoints.length === 0) return [];
+      return trackPoints.slice(start, end + 1);
     }
 
     function syncRangePanelUI() {
-      const titleEl = document.getElementById('devDrawerTitle');
+      const titleEl = document.getElementById('devTitle');
       if (titleEl) {
-        titleEl.textContent = currentMode === 'live' ? 'Telemetrie (Live)' : 'Telemetrie (Tour)';
+        const resTag = telemHasHighRes ? '500ms' : '10s Track';
+        const modeTag = currentMode === 'live' ? 'Live' : 'Tour';
+        titleEl.textContent = `Telemetrie (${resTag} • ${modeTag})`;
+      }
+
+      const winBtn = document.getElementById('btnTimeWindow');
+      if (winBtn) {
+        winBtn.style.display = (currentMode === 'live') ? 'inline-block' : 'none';
       }
 
       const panel = document.getElementById('rangePanel');
       if (!panel) return;
 
-      const canFilter = (currentMode !== 'live' && chartPoints.length >= 2);
+      const canFilter = (currentMode !== 'live' && trackPoints.length >= 2);
       panel.classList.toggle('visible', canFilter);
       if (!canFilter) return;
 
-      const maxIdx = chartPoints.length - 1;
+      const maxIdx = trackPoints.length - 1;
       const { start, end, filtered } = getActiveRangeBounds();
       rangeStartIdx = start;
       rangeEndIdx = end;
@@ -917,7 +1004,6 @@
       endInput.max = maxIdx;
       endInput.value = end;
 
-      // Linken Griff nach vorne holen, falls beide ganz rechts stehen
       startInput.style.zIndex = (start >= maxIdx - 1) ? 5 : 3;
       endInput.style.zIndex = 4;
 
@@ -927,20 +1013,24 @@
       fill.style.left = `${pctStart}%`;
       fill.style.width = `${Math.max(0.5, pctEnd - pctStart)}%`;
 
-      const t1 = new Date(chartPoints[start].ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-      const t2 = new Date(chartPoints[end].ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      const t1 = new Date(trackPoints[start].ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      const t2 = new Date(trackPoints[end].ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
       let sliceKm = 0;
       for (let i = start + 1; i <= end; i++) {
-        const d = haversineKm(chartPoints[i - 1].lat, chartPoints[i - 1].lon, chartPoints[i].lat, chartPoints[i].lon);
+        const d = haversineKm(trackPoints[i - 1].lat, trackPoints[i - 1].lon, trackPoints[i].lat, trackPoints[i].lon);
         if (d < 0.5) sliceKm += d;
       }
 
       const infoEl = document.getElementById('rangeInfo');
+      const countLbl = telemHasHighRes
+        ? `${displayPoints.length} Messpkt.`
+        : `${end - start + 1} Pkt.`;
+
       if (filtered) {
-        infoEl.textContent = `🔎 ${t1}–${t2} • ${sliceKm.toFixed(2)} km (${end - start + 1} Pkt.)`;
+        infoEl.textContent = `🔎 ${t1}–${t2} • ${sliceKm.toFixed(2)} km (${countLbl})`;
       } else {
-        infoEl.textContent = `🔎 Gesamte Tour: ${t1}–${t2} (${chartPoints.length} Pkt.)`;
+        infoEl.textContent = `🔎 Gesamte Tour: ${t1}–${t2} (${countLbl})`;
       }
 
       document.getElementById('btnRangeLeft').disabled = !filtered || start <= 0;
@@ -951,7 +1041,7 @@
     }
 
     function onRangeSliderInput(which) {
-      if (chartPoints.length < 2 || currentMode === 'live') return;
+      if (trackPoints.length < 2 || currentMode === 'live') return;
 
       const startInput = document.getElementById('rangeStartInput');
       const endInput = document.getElementById('rangeEndInput');
@@ -962,25 +1052,24 @@
         s = Math.max(0, e - 1);
         startInput.value = s;
       } else if (which === 'end' && e <= s) {
-        e = Math.min(chartPoints.length - 1, s + 1);
+        e = Math.min(trackPoints.length - 1, s + 1);
         endInput.value = e;
       }
 
       rangeStartIdx = s;
       rangeEndIdx = e;
 
-      if (pinnedChartIndex !== null && (pinnedChartIndex < s || pinnedChartIndex > e)) {
-        pinnedChartIndex = null;
+      if (pinnedChartTs !== null && (pinnedChartTs < trackPoints[s].ts || pinnedChartTs > trackPoints[e].ts)) {
+        pinnedChartTs = null;
         clearChartHighlight();
       }
 
-      syncRangePanelUI();
       updateChartUI();
       scheduleRangeMapUpdate(false);
     }
 
     function onRangeSliderCommit() {
-      if (chartPoints.length < 2 || currentMode === 'live') return;
+      if (trackPoints.length < 2 || currentMode === 'live') return;
       if (rangeMapTimer) {
         clearTimeout(rangeMapTimer);
         rangeMapTimer = null;
@@ -997,20 +1086,20 @@
     }
 
     function applyRangeToMap(fitView) {
-      renderRouteSegments(chartPoints);
-      const activePts = getActivePoints();
-      currentTrackBounds = computeCleanTrackBounds(activePts.length > 0 ? activePts : chartPoints);
+      renderRouteSegments(trackPoints);
+      const activePts = getActiveTrackPoints();
+      currentTrackBounds = computeCleanTrackBounds(activePts.length > 0 ? activePts : trackPoints);
       if (fitView && currentTrackBounds) {
         map.fitBounds(currentTrackBounds, getFitPadding());
       }
     }
 
     function shiftRangeWindow(dir) {
-      if (chartPoints.length < 2 || currentMode === 'live') return;
+      if (trackPoints.length < 2 || currentMode === 'live') return;
       const { start, end, filtered } = getActiveRangeBounds();
       if (!filtered) return;
 
-      const maxIdx = chartPoints.length - 1;
+      const maxIdx = trackPoints.length - 1;
       const span = end - start;
       const step = Math.max(1, Math.round(span * 0.25));
 
@@ -1029,22 +1118,24 @@
       rangeStartIdx = newStart;
       rangeEndIdx = newEnd;
 
-      if (pinnedChartIndex !== null && (pinnedChartIndex < newStart || pinnedChartIndex > newEnd)) {
-        pinnedChartIndex = null;
+      if (pinnedChartTs !== null && (pinnedChartTs < trackPoints[newStart].ts || pinnedChartTs > trackPoints[newEnd].ts)) {
+        pinnedChartTs = null;
         clearChartHighlight();
       }
 
-      syncRangePanelUI();
       updateChartUI();
       applyRangeToMap(true);
     }
 
     function resetChartRange(fitView = true) {
       rangeStartIdx = 0;
-      rangeEndIdx = chartPoints.length > 0 ? chartPoints.length - 1 : -1;
-      syncRangePanelUI();
-      if (telemetryChart) updateChartUI();
-      if (chartPoints.length > 0 && currentMode !== 'live') {
+      rangeEndIdx = trackPoints.length > 0 ? trackPoints.length - 1 : -1;
+      if (telemetryChart) {
+        updateChartUI();
+      } else {
+        syncRangePanelUI();
+      }
+      if (trackPoints.length > 0 && currentMode !== 'live') {
         applyRangeToMap(fitView);
       }
     }
@@ -1175,10 +1266,12 @@
     // =====================================================
     function showHoverMarkerAtPoint(pt) {
       if (!pt) return;
-      if (!chartHoverMarker) {
-        chartHoverMarker = L.marker([pt.lat, pt.lon], { icon: hoverIcon, zIndexOffset: 2000 }).addTo(map);
-      } else {
-        chartHoverMarker.setLatLng([pt.lat, pt.lon]);
+      if (typeof pt.lat === 'number' && typeof pt.lon === 'number' && !isNaN(pt.lat) && !isNaN(pt.lon)) {
+        if (!chartHoverMarker) {
+          chartHoverMarker = L.marker([pt.lat, pt.lon], { icon: hoverIcon, zIndexOffset: 2000 }).addTo(map);
+        } else {
+          chartHoverMarker.setLatLng([pt.lat, pt.lon]);
+        }
       }
       const fitVal = typeof pt.tltFit === 'number' ? pt.tltFit : pt.tlt;
       document.getElementById('kpiCursor').textContent = `${pt.dac.toFixed(2)}V | ${fitVal.toFixed(1)}°`;
@@ -1196,28 +1289,187 @@
         }
         telemetryChart.update('none');
       }
-      document.getElementById('kpiCursor').textContent = chartPoints.length > 0 ? 'Tippen/Hover' : 'Keine Daten';
+      document.getElementById('kpiCursor').textContent = displayPoints.length > 0 ? 'Tippen/Hover' : 'Keine Daten';
     }
 
-    async function focusChartPointFromMap(globalIdx) {
-      if (globalIdx < 0 || globalIdx >= chartPoints.length) return;
-      pinnedChartIndex = globalIdx;
+    function findClosestIndexByTs(arr, targetTsSec) {
+      if (!arr || arr.length === 0) return -1;
+      let lo = 0;
+      let hi = arr.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (arr[mid].ts < targetTsSec) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0 && Math.abs(arr[lo - 1].ts - targetTsSec) < Math.abs(arr[lo].ts - targetTsSec)) {
+        return lo - 1;
+      }
+      return lo;
+    }
+
+    function attachGeoToTelemetry(telemArr, tracksArr) {
+      if (!telemArr || telemArr.length === 0 || !tracksArr || tracksArr.length === 0) return;
+
+      let tIdx = 0;
+      const tLen = tracksArr.length;
+
+      for (let i = 0; i < telemArr.length; i++) {
+        const tp = telemArr[i];
+        while (tIdx + 1 < tLen && tracksArr[tIdx + 1].ts <= tp.ts) {
+          tIdx++;
+        }
+
+        const p1 = tracksArr[tIdx];
+        const p2 = (tIdx + 1 < tLen) ? tracksArr[tIdx + 1] : null;
+
+        if (p2 && tp.ts >= p1.ts && tp.ts <= p2.ts && (p2.ts - p1.ts) <= 60) {
+          const span = p2.ts - p1.ts;
+          const f = span > 0 ? (tp.ts - p1.ts) / span : 0;
+          tp.lat = p1.lat + (p2.lat - p1.lat) * f;
+          tp.lon = p1.lon + (p2.lon - p1.lon) * f;
+          tp.alt = p1.alt + (p2.alt - p1.alt) * f;
+        } else {
+          const nearest = (p2 && Math.abs(p2.ts - tp.ts) < Math.abs(p1.ts - tp.ts)) ? p2 : p1;
+          if (Math.abs(nearest.ts - tp.ts) <= 90) {
+            tp.lat = nearest.lat;
+            tp.lon = nearest.lon;
+            tp.alt = nearest.alt;
+          } else {
+            tp.lat = null;
+            tp.lon = null;
+            tp.alt = 0;
+          }
+        }
+      }
+    }
+
+    function getVisibleChartPoints() {
+      const source = telemHasHighRes ? telemPoints : trackPoints;
+      if (!source || source.length === 0) return [];
+
+      let sliced = source;
+
+      if (currentMode === 'live') {
+        if (timeWindowMode !== 'all') {
+          const winSec = timeWindowMode === '5m' ? 300 : 900;
+          const minTs = source[source.length - 1].ts - winSec;
+          const startIdx = findClosestIndexByTs(source, minTs);
+          sliced = source.slice(Math.max(0, startIdx));
+        }
+      } else {
+        const { start, end, filtered } = getActiveRangeBounds();
+        if (filtered && trackPoints.length > 0) {
+          if (telemHasHighRes) {
+            const tMin = trackPoints[start].ts;
+            const tMax = trackPoints[end].ts;
+            let i0 = findClosestIndexByTs(telemPoints, tMin);
+            let i1 = findClosestIndexByTs(telemPoints, tMax);
+            while (i0 > 0 && telemPoints[i0].ts > tMin) i0--;
+            while (i1 + 1 < telemPoints.length && telemPoints[i1].ts < tMax) i1++;
+            sliced = telemPoints.slice(Math.max(0, i0), Math.min(telemPoints.length, i1 + 1));
+          } else {
+            sliced = trackPoints.slice(start, end + 1);
+          }
+        }
+      }
+
+      // Bei sehr langen Touren im Gesamtüberblick auf max. 2000 Punkte ausdünnen (beim Reinzoomen volle 500ms-Auflösung)
+      const MAX_RENDER_PTS = 2000;
+      if (sliced.length <= MAX_RENDER_PTS) return sliced;
+
+      const stride = Math.ceil(sliced.length / MAX_RENDER_PTS);
+      const reduced = [];
+      for (let i = 0; i < sliced.length; i += stride) {
+        reduced.push(sliced[i]);
+      }
+      if (reduced[reduced.length - 1] !== sliced[sliced.length - 1]) {
+        reduced.push(sliced[sliced.length - 1]);
+      }
+      return reduced;
+    }
+
+    async function syncTelemetryIncremental(dateKey, fullReload = false) {
+      if (!devDrawerOpen || !dateKey || isSyncingTelem) return;
+      isSyncingTelem = true;
+
+      try {
+        if (fullReload || activeTelemDateKey !== dateKey) {
+          telemPoints = [];
+          lastTelemKey = 0;
+          telemHasHighRes = false;
+          activeTelemDateKey = dateKey;
+        }
+
+        const query = lastTelemKey > 0
+          ? `?orderBy=%22$key%22&startAt=%22${lastTelemKey + 1}%22&t=${Date.now()}`
+          : `?t=${Date.now()}`;
+
+        const res = await fetch(`${BASE_URL}/telemetry/${dateKey}.json${query}`);
+        if (res.ok) {
+          const raw = await res.json();
+          const expectedKey = (currentMode === 'live') ? getTodayKey() : currentMode;
+          if (expectedKey !== dateKey) return;
+
+          if (raw && typeof raw === 'object' && !raw.error) {
+            const keys = Object.keys(raw).map(Number).filter(n => !isNaN(n) && n > lastTelemKey).sort((a, b) => a - b);
+            for (const tsMs of keys) {
+              const row = raw[tsMs];
+              if (!row || typeof row !== 'object') continue;
+              telemPoints.push({
+                tsMs,
+                ts: tsMs / 1000.0,
+                lat: null,
+                lon: null,
+                alt: 0,
+                spd: Number(row.s ?? row.spd ?? 0),
+                tgt: Number(row.g ?? row.tgt ?? 0),
+                tlt: Number(row.t ?? row.tlt ?? 0),
+                dac: Number(row.d ?? row.dac ?? 0),
+                cr: Number(row.c ?? row.cr ?? 0) === 1
+              });
+              lastTelemKey = tsMs;
+            }
+            if (telemPoints.length > 0) {
+              telemHasHighRes = true;
+            }
+          }
+        }
+      } catch (e) {
+      } finally {
+        isSyncingTelem = false;
+      }
+
+      if (telemHasHighRes) {
+        attachGeoToTelemetry(telemPoints, trackPoints);
+      }
+      updateChartUI();
+    }
+
+    async function focusChartPointFromMap(trackIdx) {
+      if (trackIdx < 0 || trackIdx >= trackPoints.length) return;
+      const targetTs = trackPoints[trackIdx].ts;
 
       if (!devDrawerOpen) {
         await toggleDevDrawer();
       }
-      if (!telemetryChart) return;
+      if (!telemetryChart || displayPoints.length === 0) return;
 
-      const pt = chartPoints[globalIdx];
+      let localIdx = findClosestIndexByTs(displayPoints, targetTs);
+      if (currentMode === 'live' && localIdx >= 0 && Math.abs(displayPoints[localIdx].ts - targetTs) > 30 && timeWindowMode !== 'all') {
+        timeWindowMode = 'all';
+        updateTimeWindowButtonUI();
+        updateChartUI();
+        localIdx = findClosestIndexByTs(displayPoints, targetTs);
+      }
+      if (localIdx < 0 || localIdx >= displayPoints.length) return;
+
+      const pt = displayPoints[localIdx];
+      pinnedChartTs = pt.ts;
       showHoverMarkerAtPoint(pt);
-
-      const { start, end } = getActiveRangeBounds();
-      const localIdx = globalIdx - start;
-      if (localIdx < 0 || localIdx > (end - start)) return;
 
       const activeEls = [];
       telemetryChart.data.datasets.forEach((_, dsIdx) => {
-        if (telemetryChart.isDatasetVisible(dsIdx) && dsIdx !== 4) {
+        if (telemetryChart.isDatasetVisible(dsIdx) && dsIdx !== 5) {
           activeEls.push({ datasetIndex: dsIdx, index: localIdx });
         }
       });
@@ -1273,7 +1525,7 @@
               pointRadius: 0,
               pointHoverRadius: 5,
               pointHitRadius: 12,
-              tension: 0.25,
+              tension: 0.2,
               spanGaps: false,
               fill: true,
               yAxisID: 'yDac'
@@ -1287,20 +1539,19 @@
               pointRadius: 0,
               pointHoverRadius: 5,
               pointHitRadius: 12,
-              tension: 0.35,
+              tension: 0.3,
               fill: false,
               yAxisID: 'yTilt'
             },
             {
-              label: 'Speed (km/h)',
+              label: 'Ist-Speed (km/h)',
               data: [],
               borderColor: '#29b6f6',
-              borderWidth: 1.5,
-              borderDash: [4, 4],
+              borderWidth: 1.8,
               pointRadius: 0,
               pointHoverRadius: 4,
               pointHitRadius: 12,
-              tension: 0.25,
+              tension: 0.2,
               hidden: true,
               yAxisID: 'yTilt'
             },
@@ -1312,9 +1563,22 @@
               pointRadius: 0,
               pointHoverRadius: 4,
               pointHitRadius: 12,
-              tension: 0.25,
+              tension: 0.2,
               hidden: true,
               yAxisID: 'yAlt'
+            },
+            {
+              label: 'Soll-Speed (km/h)',
+              data: [],
+              borderColor: '#ffd600',
+              borderWidth: 1.5,
+              borderDash: [5, 4],
+              pointRadius: 0,
+              pointHoverRadius: 4,
+              pointHitRadius: 12,
+              stepped: true,
+              hidden: true,
+              yAxisID: 'yTilt'
             },
             {
               label: 'Steigung Roh (°)',
@@ -1333,16 +1597,16 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
+          animation: false,
           interaction: { mode: 'index', intersect: false },
           onClick: (event, elements) => {
             if (elements && elements.length > 0) {
-              const { start } = getActiveRangeBounds();
-              const globalIdx = start + elements[0].index;
-              const pt = chartPoints[globalIdx];
+              const pt = displayPoints[elements[0].index];
               if (pt) {
-                pinnedChartIndex = globalIdx;
+                pinnedChartTs = pt.ts;
                 showHoverMarkerAtPoint(pt);
-                if (!map.getBounds().pad(-0.15).contains([pt.lat, pt.lon])) {
+                if (typeof pt.lat === 'number' && typeof pt.lon === 'number' &&
+                    !map.getBounds().pad(-0.15).contains([pt.lat, pt.lon])) {
                   map.panTo([pt.lat, pt.lon]);
                 }
               }
@@ -1354,18 +1618,19 @@
               backgroundColor: 'rgba(15, 15, 18, 0.94)',
               titleColor: '#84ffff',
               bodyFont: { size: 11 },
-              filter: (item) => item.datasetIndex !== 4,
+              filter: (item) => item.datasetIndex !== 5,
               callbacks: {
                 afterBody: (items) => {
                   if (!items || items.length === 0) return '';
-                  const { start } = getActiveRangeBounds();
-                  const globalIdx = start + items[0].dataIndex;
-                  const pt = chartPoints[globalIdx];
+                  const pt = displayPoints[items[0].dataIndex];
                   if (!pt) return '';
                   showHoverMarkerAtPoint(pt);
                   const lines = [`DAC: ${pt.dac.toFixed(2)} V (${pt.cr ? 'Tempomat' : 'Manuell'})`];
                   if (tiltSmoothEnabled) {
                     lines.push(`Steigung Roh: ${pt.tlt.toFixed(1)}°`);
+                  }
+                  if (typeof pt.tgt === 'number' && pt.tgt > 0) {
+                    lines.push(`Soll-Speed: ${pt.tgt.toFixed(1)} km/h`);
                   }
                   return lines;
                 }
@@ -1408,12 +1673,30 @@
       });
 
       canvas.addEventListener('mouseleave', () => {
-        if (pinnedChartIndex === null) {
+        if (pinnedChartTs === null) {
           clearChartHighlight();
-        } else if (chartPoints[pinnedChartIndex]) {
-          focusChartPointFromMap(pinnedChartIndex);
+        } else if (displayPoints.length > 0) {
+          const idx = findClosestIndexByTs(displayPoints, pinnedChartTs);
+          if (idx >= 0) showHoverMarkerAtPoint(displayPoints[idx]);
         }
       });
+    }
+
+    function updateTimeWindowButtonUI() {
+      const btn = document.getElementById('btnTimeWindow');
+      if (!btn) return;
+      const labels = { '5m': '⏱️ 5 Min', '15m': '⏱️ 15 Min', 'all': '⏱️ Alles' };
+      btn.textContent = labels[timeWindowMode] || '⏱️ Alles';
+      btn.classList.toggle('on-tool', timeWindowMode !== 'all');
+    }
+
+    function cycleTimeWindow() {
+      const order = ['5m', '15m', 'all'];
+      timeWindowMode = order[(order.indexOf(timeWindowMode) + 1) % order.length];
+      pinnedChartTs = null;
+      clearChartHighlight();
+      updateTimeWindowButtonUI();
+      updateChartUI();
     }
 
     function toggleDacZoom() {
@@ -1436,9 +1719,9 @@
         kpiLbl.textContent = tiltSmoothEnabled ? 'Max Steigung (Fit)' : 'Max Steigung (Roh)';
       }
 
-      computeTiltCurveFit(chartPoints, tiltSmoothEnabled);
+      computeTiltCurveFit(trackPoints, tiltSmoothEnabled);
       if (routeColorMode === 'tilt') {
-        renderRouteSegments(chartPoints);
+        renderRouteSegments(trackPoints);
       }
       if (currentMode === 'live') {
         updateLiveHud();
@@ -1453,26 +1736,34 @@
       telemetryChart.setDatasetVisibility(idx, isVisible);
 
       if (idx === 1) {
-        telemetryChart.setDatasetVisibility(4, isVisible && tiltSmoothEnabled);
+        telemetryChart.setDatasetVisibility(5, isVisible && tiltSmoothEnabled);
       }
 
-      const btnIds = ['btnSeriesDac', 'btnSeriesTilt', 'btnSeriesSpd', 'btnSeriesAlt'];
-      const clsNames = ['on-dac', 'on-tilt', 'on-spd', 'on-alt'];
-      document.getElementById(btnIds[idx]).classList.toggle(clsNames[idx], isVisible);
+      const btnMap = {
+        0: ['btnSeriesDac', 'on-dac'],
+        1: ['btnSeriesTilt', 'on-tilt'],
+        2: ['btnSeriesSpd', 'on-spd'],
+        3: ['btnSeriesAlt', 'on-alt'],
+        4: ['btnSeriesTgt', 'on-tgt']
+      };
+      if (btnMap[idx]) {
+        document.getElementById(btnMap[idx][0]).classList.toggle(btnMap[idx][1], isVisible);
+      }
 
-      const showDac = telemetryChart.isDatasetVisible(0);
+      const showDac  = telemetryChart.isDatasetVisible(0);
       const showTilt = telemetryChart.isDatasetVisible(1);
-      const showSpd = telemetryChart.isDatasetVisible(2);
-      const showAlt = telemetryChart.isDatasetVisible(3);
+      const showSpd  = telemetryChart.isDatasetVisible(2);
+      const showAlt  = telemetryChart.isDatasetVisible(3);
+      const showTgt  = telemetryChart.isDatasetVisible(4);
 
       telemetryChart.options.scales.yDac.display = showDac;
-      telemetryChart.options.scales.yTilt.display = (showTilt || showSpd);
+      telemetryChart.options.scales.yTilt.display = (showTilt || showSpd || showTgt);
 
-      const tiltAxisColor = showTilt ? '#ff5252' : '#29b6f6';
-      telemetryChart.options.scales.yTilt.title.color = tiltAxisColor;
-      telemetryChart.options.scales.yTilt.ticks.color = tiltAxisColor;
+      const rightColor = showTilt ? '#ff5252' : (showSpd ? '#29b6f6' : '#ffd600');
+      telemetryChart.options.scales.yTilt.title.color = rightColor;
+      telemetryChart.options.scales.yTilt.ticks.color = rightColor;
       telemetryChart.options.scales.yTilt.title.text =
-        (showTilt && showSpd) ? 'Steigung (°) / Speed' : (showTilt ? 'Steigung (°)' : 'Speed (km/h)');
+        (showTilt && (showSpd || showTgt)) ? 'Steigung (°) / km/h' : (showTilt ? 'Steigung (°)' : 'Speed (km/h)');
       telemetryChart.options.scales.yAlt.display = showAlt;
 
       updateChartUI();
@@ -1486,31 +1777,29 @@
       updateFloatingBarsPosition();
 
       if (!devDrawerOpen) {
-        pinnedChartIndex = null;
+        pinnedChartTs = null;
         clearChartHighlight();
       } else {
         if (!telemetryChart) initTelemetryChart();
-        syncRangePanelUI();
-        if (currentMode === 'live') {
-          await syncLiveTrackAndTelemetry();
-        } else {
-          updateChartUI();
-        }
+        updateTimeWindowButtonUI();
+        const dateKey = (currentMode === 'live') ? getTodayKey() : currentMode;
+        await syncTelemetryIncremental(dateKey, activeTelemDateKey !== dateKey);
       }
     }
 
     function updateChartUI() {
       if (!telemetryChart) return;
 
-      computeTiltCurveFit(chartPoints, tiltSmoothEnabled);
+      displayPoints = getVisibleChartPoints();
+      computeTiltCurveFit(displayPoints, tiltSmoothEnabled);
       syncRangePanelUI();
 
-      const viewPoints = getActivePoints();
       const labels = [];
       const dacData = [];
       const tiltFitData = [];
       const tiltRawData = [];
       const spdData = [];
+      const tgtData = [];
       const altData = [];
 
       let sumCruiseDac = 0;
@@ -1523,22 +1812,20 @@
       let maxTiltFit = -Infinity;
       let maxSpeedVal = 0;
 
-      for (const p of viewPoints) {
-        const d = new Date(p.ts * 1000);
+      for (const p of displayPoints) {
+        const ms = p.tsMs || (p.ts * 1000);
+        const d = new Date(ms);
         labels.push(d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
 
         const isActiveDac = p.dac >= 0.8;
-        if (dacZoomActive) {
-          dacData.push(isActiveDac ? p.dac : null);
-        } else {
-          dacData.push(p.dac);
-        }
+        dacData.push(dacZoomActive ? (isActiveDac ? p.dac : null) : p.dac);
 
         const fitVal = typeof p.tltFit === 'number' ? p.tltFit : p.tlt;
         tiltFitData.push(Number(fitVal.toFixed(2)));
         tiltRawData.push(p.tlt);
         spdData.push(p.spd);
-        altData.push(p.alt);
+        tgtData.push(typeof p.tgt === 'number' ? p.tgt : null);
+        altData.push(p.alt || 0);
 
         if (isActiveDac) {
           if (p.dac < minActiveDac) minActiveDac = p.dac;
@@ -1552,9 +1839,10 @@
         if (fitVal < minTiltFit) minTiltFit = fitVal;
         if (fitVal > maxTiltFit) maxTiltFit = fitVal;
         if (p.spd > maxSpeedVal) maxSpeedVal = p.spd;
+        if (typeof p.tgt === 'number' && p.tgt > maxSpeedVal) maxSpeedVal = p.tgt;
       }
 
-      // Dynamische Y-Achsenskalierung für DAC (Fokus 1.3–2.0V vs. Voll 0–3.3V)
+      // Dynamische Y-Achse DAC
       if (dacZoomActive) {
         const lowDac = minActiveDac !== Infinity ? Math.min(1.3, minActiveDac) : 1.3;
         const highDac = maxActiveDac !== -Infinity ? Math.max(2.0, maxActiveDac) : 2.0;
@@ -1565,9 +1853,11 @@
         telemetryChart.options.scales.yDac.max = 3.3;
       }
 
-      // Dynamische Y-Achsenskalierung für Steigung / Speed
+      // Dynamische Y-Achse Steigung / Speed
       const showTilt = telemetryChart.isDatasetVisible(1);
-      const showSpd = telemetryChart.isDatasetVisible(2);
+      const showSpd  = telemetryChart.isDatasetVisible(2);
+      const showTgt  = telemetryChart.isDatasetVisible(4);
+
       if (showTilt && minTiltFit !== Infinity) {
         let tMin = Math.floor(minTiltFit - 1.2);
         let tMax = Math.ceil(maxTiltFit + 1.2);
@@ -1576,13 +1866,13 @@
           tMin = Math.floor(mid - 3);
           tMax = Math.ceil(mid + 3);
         }
-        if (showSpd) {
+        if (showSpd || showTgt) {
           tMin = Math.min(tMin, 0);
           tMax = Math.max(tMax, Math.ceil(maxSpeedVal + 1));
         }
         telemetryChart.options.scales.yTilt.min = tMin;
         telemetryChart.options.scales.yTilt.max = tMax;
-      } else if (showSpd) {
+      } else if (showSpd || showTgt) {
         telemetryChart.options.scales.yTilt.min = 0;
         telemetryChart.options.scales.yTilt.max = Math.max(8, Math.ceil(maxSpeedVal + 1));
       } else {
@@ -1591,28 +1881,29 @@
       }
 
       telemetryChart.data.datasets[1].label = tiltSmoothEnabled ? 'Steigung Fit (°)' : 'Steigung Roh (°)';
-      telemetryChart.setDatasetVisibility(4, showTilt && tiltSmoothEnabled);
+      telemetryChart.setDatasetVisibility(5, showTilt && tiltSmoothEnabled);
 
       telemetryChart.data.labels = labels;
       telemetryChart.data.datasets[0].data = dacData;
       telemetryChart.data.datasets[1].data = tiltFitData;
       telemetryChart.data.datasets[2].data = spdData;
       telemetryChart.data.datasets[3].data = altData;
-      telemetryChart.data.datasets[4].data = tiltRawData;
+      telemetryChart.data.datasets[4].data = tgtData;
+      telemetryChart.data.datasets[5].data = tiltRawData;
       telemetryChart.update('none');
 
       document.getElementById('kpiAvgDac').textContent = cruiseCnt > 0 ? `${(sumCruiseDac / cruiseCnt).toFixed(2)} V` : '-- V';
-      document.getElementById('kpiMaxDac').textContent = viewPoints.length > 0 ? `${maxDac.toFixed(2)} V` : '-- V';
+      document.getElementById('kpiMaxDac').textContent = displayPoints.length > 0 ? `${maxDac.toFixed(2)} V` : '-- V';
       document.getElementById('kpiMaxUp').textContent =
-        viewPoints.length > 0 && maxTiltFit > -90 ? `${maxTiltFit.toFixed(1)} °` : '-- °';
+        displayPoints.length > 0 && maxTiltFit > -90 ? `${maxTiltFit.toFixed(1)} °` : '-- °';
 
-      if (pinnedChartIndex !== null && chartPoints[pinnedChartIndex]) {
-        showHoverMarkerAtPoint(chartPoints[pinnedChartIndex]);
+      if (pinnedChartTs !== null && displayPoints.length > 0) {
+        const idx = findClosestIndexByTs(displayPoints, pinnedChartTs);
+        if (idx >= 0) showHoverMarkerAtPoint(displayPoints[idx]);
       } else {
-        document.getElementById('kpiCursor').textContent = viewPoints.length > 0 ? 'Tippen/Hover' : 'Keine Daten';
+        document.getElementById('kpiCursor').textContent = displayPoints.length > 0 ? 'Tippen/Hover' : 'Keine Daten';
       }
     }
-
     // =====================================================
     // HILFSFUNKTIONEN (MATHEMATIK, ZEIT & FORMATIERUNG)
     // =====================================================
@@ -1695,8 +1986,15 @@
       document.getElementById('fAltRange').textContent = '-- bis -- m';
 
       currentTrackBounds = null;
-      pinnedChartIndex = null;
-      chartPoints = [];
+      pinnedChartTs = null;
+      trackPoints = [];
+      telemPoints = [];
+      displayPoints = [];
+      telemHasHighRes = false;
+      activeTrackDateKey = null;
+      lastTrackKey = 0;
+      activeTelemDateKey = null;
+      lastTelemKey = 0;
       rangeStartIdx = 0;
       rangeEndIdx = -1;
       routeLayerGroup.clearLayers();
@@ -1930,7 +2228,15 @@
       const locateBtn = document.getElementById('locateBtn');
       const navBanner = document.getElementById('navBanner');
 
-      pinnedChartIndex = null;
+      pinnedChartTs = null;
+      trackPoints = [];
+      telemPoints = [];
+      displayPoints = [];
+      telemHasHighRes = false;
+      activeTrackDateKey = null;
+      lastTrackKey = 0;
+      activeTelemDateKey = null;
+      lastTelemKey = 0;
       rangeStartIdx = 0;
       rangeEndIdx = -1;
       clearChartHighlight();
@@ -1944,6 +2250,8 @@
       updateRouteLegendUI();
 
       if (val === 'live') {
+        timeWindowMode = '5m';
+        updateTimeWindowButtonUI();
         routeLayerGroup.clearLayers();
         markerLayerGroup.clearLayers();
         liveGrid.style.display = 'grid';
@@ -1956,10 +2264,8 @@
         if (liveMarker) liveMarker.setOpacity(1);
         autoFollow = true;
         document.getElementById('followBtn').classList.add('active');
-        chartPoints = [];
         syncRangePanelUI();
         fetchLiveStatus();
-        syncLiveTrackAndTelemetry();
       } else {
         if (liveMarker) liveMarker.setOpacity(0.2);
         navLayerGroup.clearLayers();
@@ -1976,57 +2282,65 @@
     }
 
     async function syncLiveTrackAndTelemetry() {
-      if (currentMode !== 'live') return;
+      if (currentMode !== 'live' || isSyncingLive) return;
+      isSyncingLive = true;
+
       const todayKey = getTodayKey();
+      let addedNewTrack = false;
 
       try {
-        const res = await fetch(`${BASE_URL}/tracks/${todayKey}.json?t=${Date.now()}`);
-        if (!res.ok || currentMode !== 'live') return;
-        const raw = await res.json();
-        if (currentMode !== 'live') return;
-
-        let loaded = [];
-        if (raw && typeof raw === 'object') {
-          const timestamps = Object.keys(raw).map(Number).filter(n => !isNaN(n)).sort((a, b) => a - b);
-          loaded = timestamps.map(ts => ({
-            ts: normalizeTsSec(ts),
-            lat: Number(raw[ts].lat),
-            lon: Number(raw[ts].lon),
-            alt: Number(raw[ts].alt || 0),
-            spd: Number(raw[ts].spd ?? raw[ts].speed ?? 0),
-            tlt: Number(raw[ts].tlt ?? raw[ts].tilt ?? 0),
-            dac: Number(raw[ts].dac || 0),
-            cr: Number(raw[ts].cr ?? raw[ts].cruise ?? 0) === 1
-          })).filter(p => !isNaN(p.lat) && !isNaN(p.lon) && Math.abs(p.lat) > 1.0 && Math.abs(p.lon) > 1.0);
+        if (activeTrackDateKey !== todayKey) {
+          trackPoints = [];
+          lastTrackKey = 0;
+          activeTrackDateKey = todayKey;
+          routeLayerGroup.clearLayers();
         }
 
-        if (lastLiveData && typeof lastLiveData.lat === 'number' && typeof lastLiveData.lon === 'number' &&
-            Math.abs(lastLiveData.lat) > 1.0 && Math.abs(lastLiveData.lon) > 1.0) {
-          const liveTs = normalizeTsSec(lastLiveData.ts);
-          const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - liveTs);
-          const lastLoaded = loaded.length > 0 ? loaded[loaded.length - 1] : null;
+        const query = lastTrackKey > 0
+          ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22&t=${Date.now()}`
+          : `?t=${Date.now()}`;
 
-          if (diffSec <= 120 && (!lastLoaded || liveTs > lastLoaded.ts)) {
-            loaded.push({
-              ts: liveTs,
-              lat: Number(lastLiveData.lat),
-              lon: Number(lastLiveData.lon),
-              alt: Number(lastLiveData.alt || 0),
-              spd: Number(lastLiveData.speed ?? lastLiveData.spd ?? 0),
-              tlt: Number(lastLiveData.tilt ?? lastLiveData.tlt ?? 0),
-              dac: Number(lastLiveData.dac ?? (lastLoaded ? lastLoaded.dac : 0)),
-              cr: Boolean(lastLiveData.cruise ?? lastLiveData.cr)
-            });
+        const res = await fetch(`${BASE_URL}/tracks/${todayKey}.json${query}`);
+        if (res.ok && currentMode === 'live') {
+          const raw = await res.json();
+          if (currentMode === 'live' && raw && typeof raw === 'object' && !raw.error) {
+            const keys = Object.keys(raw).map(Number).filter(n => !isNaN(n) && n > lastTrackKey).sort((a, b) => a - b);
+            for (const rawKey of keys) {
+              const row = raw[rawKey];
+              if (!row || typeof row !== 'object') continue;
+              const lat = Number(row.lat);
+              const lon = Number(row.lon);
+              if (isNaN(lat) || isNaN(lon) || Math.abs(lat) <= 1.0 || Math.abs(lon) <= 1.0) continue;
+
+              trackPoints.push({
+                ts: normalizeTsSec(rawKey),
+                lat,
+                lon,
+                alt: Number(row.alt || 0),
+                spd: Number(row.spd ?? row.speed ?? 0),
+                km: Number(row.km ?? row.trip ?? 0),
+                tlt: Number(row.tlt ?? row.tilt ?? 0),
+                dac: Number(row.dac || 0),
+                cr: Number(row.cr ?? row.cruise ?? 0) === 1
+              });
+              lastTrackKey = rawKey;
+              addedNewTrack = true;
+            }
           }
         }
+      } catch (e) {
+      } finally {
+        isSyncingLive = false;
+      }
 
-        chartPoints = loaded;
-        computeTiltCurveFit(chartPoints, tiltSmoothEnabled);
-        renderRouteSegments(chartPoints);
-        if (devDrawerOpen && telemetryChart) {
-          updateChartUI();
-        }
-      } catch (e) {}
+      if (addedNewTrack) {
+        computeTiltCurveFit(trackPoints, tiltSmoothEnabled);
+        renderRouteSegments(trackPoints);
+      }
+
+      if (devDrawerOpen && currentMode === 'live') {
+        await syncTelemetryIncremental(todayKey, false);
+      }
     }
 
     async function loadDayTrack(dateKey, silentUpdate = false) {
@@ -2034,218 +2348,240 @@
         document.getElementById('statusDot').className = 'dot history';
         document.getElementById('statusText').textContent = 'Tour-Rückblick';
         document.getElementById('subInfo').textContent = `Lade ${formatDateLabel(dateKey)}...`;
+        trackPoints = [];
+        lastTrackKey = 0;
+        activeTrackDateKey = dateKey;
       }
 
+      let addedNewTrack = !silentUpdate;
+
       try {
-        const res = await fetch(`${BASE_URL}/tracks/${dateKey}.json?t=${Date.now()}`);
+        const useIncremental = silentUpdate && activeTrackDateKey === dateKey && lastTrackKey > 0;
+        const query = useIncremental
+          ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22&t=${Date.now()}`
+          : `?t=${Date.now()}`;
+
+        const res = await fetch(`${BASE_URL}/tracks/${dateKey}.json${query}`);
+        if (!res.ok) return;
         const raw = await res.json();
         if (currentMode !== dateKey) return;
 
-        routeLayerGroup.clearLayers();
-        markerLayerGroup.clearLayers();
+        const prevLen = trackPoints.length;
+        const wasFiltered = silentUpdate && prevLen >= 2 &&
+                            (rangeStartIdx > 0 || (rangeEndIdx >= 0 && rangeEndIdx < prevLen - 1));
 
-        if (!raw || typeof raw !== 'object') {
-          if (!silentUpdate) resetHistoryStatsUI('Keine Routendaten an diesem Tag');
-          return;
+        if (!useIncremental) {
+          trackPoints = [];
+          lastTrackKey = 0;
+          activeTrackDateKey = dateKey;
         }
 
-        const timestamps = Object.keys(raw).map(Number).filter(n => !isNaN(n)).sort((a, b) => a - b);
-        if (timestamps.length === 0) {
-          if (!silentUpdate) resetHistoryStatsUI('Keine Routendaten an diesem Tag');
-          return;
+        if (raw && typeof raw === 'object' && !raw.error) {
+          const keys = Object.keys(raw).map(Number).filter(n => !isNaN(n) && n > lastTrackKey).sort((a, b) => a - b);
+          for (const rawKey of keys) {
+            const row = raw[rawKey];
+            if (!row || typeof row !== 'object') continue;
+            const lat = Number(row.lat);
+            const lon = Number(row.lon);
+            if (isNaN(lat) || isNaN(lon) || Math.abs(lat) <= 1.0 || Math.abs(lon) <= 1.0) continue;
+
+            trackPoints.push({
+              ts: normalizeTsSec(rawKey),
+              lat,
+              lon,
+              alt: Number(row.alt || 0),
+              spd: Number(row.spd ?? row.speed ?? 0),
+              km: Number(row.km ?? row.trip ?? 0),
+              tlt: Number(row.tlt ?? row.tilt ?? 0),
+              dac: Number(row.dac || 0),
+              cr: Number(row.cr ?? row.cruise ?? 0) === 1
+            });
+            lastTrackKey = rawKey;
+            addedNewTrack = true;
+          }
         }
 
-        const points = timestamps.map(ts => ({
-          ts: normalizeTsSec(ts),
-          lat: Number(raw[ts].lat),
-          lon: Number(raw[ts].lon),
-          alt: Number(raw[ts].alt || 0),
-          spd: Number(raw[ts].spd ?? raw[ts].speed ?? 0),
-          km: Number(raw[ts].km ?? raw[ts].trip ?? 0),
-          tlt: Number(raw[ts].tlt ?? raw[ts].tilt ?? 0),
-          dac: Number(raw[ts].dac || 0),
-          cr: Number(raw[ts].cr ?? raw[ts].cruise ?? 0) === 1
-        })).filter(p => !isNaN(p.lat) && !isNaN(p.lon) && Math.abs(p.lat) > 1.0 && Math.abs(p.lon) > 1.0);
-
-        if (points.length === 0) {
+        if (trackPoints.length === 0) {
           if (!silentUpdate) resetHistoryStatsUI('Keine gültigen GPS-Punkte an diesem Tag');
           return;
         }
 
-        const prevLen = chartPoints.length;
-        const wasFiltered = silentUpdate && prevLen >= 2 &&
-                            (rangeStartIdx > 0 || (rangeEndIdx >= 0 && rangeEndIdx < prevLen - 1));
+        if (addedNewTrack) {
+          const points = trackPoints;
+          computeTiltCurveFit(points, tiltSmoothEnabled);
+          markerLayerGroup.clearLayers();
 
-        computeTiltCurveFit(points, tiltSmoothEnabled);
-        chartPoints = points;
-
-        if (!wasFiltered) {
-          rangeStartIdx = 0;
-          rangeEndIdx = points.length - 1;
-        } else {
-          rangeStartIdx = Math.max(0, Math.min(rangeStartIdx, points.length - 2));
-          rangeEndIdx = Math.max(rangeStartIdx + 1, Math.min(rangeEndIdx, points.length - 1));
-        }
-
-        syncRangePanelUI();
-        if (devDrawerOpen && telemetryChart) updateChartUI();
-
-        let gpsDistKm = 0;
-        let gpsCruiseKm = 0;
-        let odoDelta = 0;
-        let odoCruiseKm = 0;
-        let driveSec = 0;
-        let pauseSec = 0;
-        let pauseCount = 0;
-        let maxSpeed = 0;
-        let elevGain = 0;
-
-        let minAlt = Infinity;
-        let maxAlt = -Infinity;
-        let lastSmoothAlt = null;
-
-        if (points[0].alt > 0) {
-          const nextPt = points.length > 1 ? points[1] : null;
-          const isInitialGlitch = nextPt && nextPt.alt > 0 && Math.abs(nextPt.alt - points[0].alt) > 40 && (nextPt.ts - points[0].ts) <= 30;
-          if (!isInitialGlitch) {
-            minAlt = points[0].alt;
-            maxAlt = points[0].alt;
-            lastSmoothAlt = points[0].alt;
-          }
-        }
-
-        if (points[0].spd > maxSpeed) maxSpeed = points[0].spd;
-
-        for (let i = 1; i < points.length; i++) {
-          const p1 = points[i - 1];
-          const p2 = points[i];
-
-          const dt = p2.ts - p1.ts;
-          const segKm = haversineKm(p1.lat, p1.lon, p2.lat, p2.lon);
-
-          if (segKm < 0.5) {
-            gpsDistKm += segKm;
-            if (p2.cr) gpsCruiseKm += segKm;
-          }
-
-          let dKm = 0;
-          if (p2.km >= p1.km) {
-            dKm = p2.km - p1.km;
+          if (!wasFiltered) {
+            rangeStartIdx = 0;
+            rangeEndIdx = points.length - 1;
           } else {
-            const isGenuineTripReset = (p2.km < 0.25) && (dt >= 3600 || p1.km > 0.5);
-            dKm = isGenuineTripReset ? p2.km : (segKm < 0.5 ? segKm : 0);
+            rangeStartIdx = Math.max(0, Math.min(rangeStartIdx, points.length - 2));
+            rangeEndIdx = Math.max(rangeStartIdx + 1, Math.min(rangeEndIdx, points.length - 1));
           }
 
-          if (dKm > 0 && dKm < 5.0) {
-            odoDelta += dKm;
-            if (p2.cr) odoCruiseKm += dKm;
+          let gpsDistKm = 0;
+          let gpsCruiseKm = 0;
+          let odoDelta = 0;
+          let odoCruiseKm = 0;
+          let driveSec = 0;
+          let pauseSec = 0;
+          let pauseCount = 0;
+          let maxSpeed = 0;
+          let elevGain = 0;
+
+          let minAlt = Infinity;
+          let maxAlt = -Infinity;
+          let lastSmoothAlt = null;
+
+          if (points[0].alt > 0) {
+            const nextPt = points.length > 1 ? points[1] : null;
+            const isInitialGlitch = nextPt && nextPt.alt > 0 && Math.abs(nextPt.alt - points[0].alt) > 40 && (nextPt.ts - points[0].ts) <= 30;
+            if (!isInitialGlitch) {
+              minAlt = points[0].alt;
+              maxAlt = points[0].alt;
+              lastSmoothAlt = points[0].alt;
+            }
           }
 
-          if (dt <= 60) {
-            driveSec += dt;
-          } else if (dt < 300) {
-            driveSec += 30;
-            pauseSec += (dt - 30);
-          } else {
-            pauseSec += dt;
-            pauseCount++;
-            const tStart = new Date(p1.ts * 1000).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
-            const pauseMarker = L.marker([p1.lat, p1.lon], { icon: makePin('🍺', '#fb8c00') })
-              .bindPopup(`<b>Pause (${formatDuration(dt)})</b><br>ab ${tStart} Uhr`);
-            pauseMarker._trackIdx = i - 1;
-            pauseMarker.addTo(markerLayerGroup);
-          }
+          if (points[0].spd > maxSpeed) maxSpeed = points[0].spd;
 
-          if (p2.spd > maxSpeed) maxSpeed = p2.spd;
+          for (let i = 1; i < points.length; i++) {
+            const p1 = points[i - 1];
+            const p2 = points[i];
 
-          if (p2.alt > 0) {
-            if (lastSmoothAlt === null) {
-              lastSmoothAlt = p2.alt;
-              if (p2.alt < minAlt) minAlt = p2.alt;
-              if (p2.alt > maxAlt) maxAlt = p2.alt;
+            const dt = p2.ts - p1.ts;
+            const segKm = haversineKm(p1.lat, p1.lon, p2.lat, p2.lon);
+
+            if (segKm < 0.5) {
+              gpsDistKm += segKm;
+              if (p2.cr) gpsCruiseKm += segKm;
+            }
+
+            let dKm = 0;
+            if (p2.km >= p1.km) {
+              dKm = p2.km - p1.km;
             } else {
-              const altDiff = p2.alt - lastSmoothAlt;
-              if (Math.abs(altDiff) > 40 && dt <= 30) {
-                const pNext = (i + 1 < points.length) ? points[i + 1] : null;
-                const confirmedNewLevel = pNext && pNext.alt > 0 && Math.abs(pNext.alt - p2.alt) <= 15;
-                if (confirmedNewLevel) {
-                  lastSmoothAlt = p2.alt;
-                  if (p2.alt < minAlt) minAlt = p2.alt;
-                  if (p2.alt > maxAlt) maxAlt = p2.alt;
-                }
-              } else {
+              const isGenuineTripReset = (p2.km < 0.25) && (dt >= 3600 || p1.km > 0.5);
+              dKm = isGenuineTripReset ? p2.km : (segKm < 0.5 ? segKm : 0);
+            }
+
+            if (dKm > 0 && dKm < 5.0) {
+              odoDelta += dKm;
+              if (p2.cr) odoCruiseKm += dKm;
+            }
+
+            if (dt <= 60) {
+              driveSec += dt;
+            } else if (dt < 300) {
+              driveSec += 30;
+              pauseSec += (dt - 30);
+            } else {
+              pauseSec += dt;
+              pauseCount++;
+              const tStart = new Date(p1.ts * 1000).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
+              const pauseMarker = L.marker([p1.lat, p1.lon], { icon: makePin('🍺', '#fb8c00') })
+                .bindPopup(`<b>Pause (${formatDuration(dt)})</b><br>ab ${tStart} Uhr`);
+              pauseMarker._trackIdx = i - 1;
+              pauseMarker.addTo(markerLayerGroup);
+            }
+
+            if (p2.spd > maxSpeed) maxSpeed = p2.spd;
+
+            if (p2.alt > 0) {
+              if (lastSmoothAlt === null) {
+                lastSmoothAlt = p2.alt;
                 if (p2.alt < minAlt) minAlt = p2.alt;
                 if (p2.alt > maxAlt) maxAlt = p2.alt;
-                if (altDiff >= 3.0) {
-                  elevGain += altDiff;
-                  lastSmoothAlt = p2.alt;
-                } else if (altDiff <= -3.0) {
-                  lastSmoothAlt = p2.alt;
+              } else {
+                const altDiff = p2.alt - lastSmoothAlt;
+                if (Math.abs(altDiff) > 40 && dt <= 30) {
+                  const pNext = (i + 1 < points.length) ? points[i + 1] : null;
+                  const confirmedNewLevel = pNext && pNext.alt > 0 && Math.abs(pNext.alt - p2.alt) <= 15;
+                  if (confirmedNewLevel) {
+                    lastSmoothAlt = p2.alt;
+                    if (p2.alt < minAlt) minAlt = p2.alt;
+                    if (p2.alt > maxAlt) maxAlt = p2.alt;
+                  }
+                } else {
+                  if (p2.alt < minAlt) minAlt = p2.alt;
+                  if (p2.alt > maxAlt) maxAlt = p2.alt;
+                  if (altDiff >= 3.0) {
+                    elevGain += altDiff;
+                    lastSmoothAlt = p2.alt;
+                  } else if (altDiff <= -3.0) {
+                    lastSmoothAlt = p2.alt;
+                  }
                 }
               }
             }
           }
-        }
 
-        if (minAlt === Infinity) {
-          minAlt = 0;
-          maxAlt = 0;
-        }
+          if (minAlt === Infinity) {
+            minAlt = 0;
+            maxAlt = 0;
+          }
 
-        const first = points[0];
-        const last = points[points.length - 1];
-        const startStr = new Date(first.ts * 1000).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
-        const endStr = new Date(last.ts * 1000).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
+          const first = points[0];
+          const last = points[points.length - 1];
+          const startStr = new Date(first.ts * 1000).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
+          const endStr = new Date(last.ts * 1000).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
 
-        const startMarker = L.marker([first.lat, first.lon], { icon: makePin('🟢', '#2e7d32') })
-          .bindPopup(`<b>Tour-Start</b><br>${startStr} Uhr`);
-        startMarker._trackIdx = 0;
-        startMarker.on('click', (e) => {
-          L.DomEvent.stopPropagation(e);
-          focusChartPointFromMap(0);
-        });
-        startMarker.addTo(markerLayerGroup);
-
-        if (points.length > 1) {
-          const endMarker = L.marker([last.lat, last.lon], { icon: makePin('🏁', '#c62828') })
-            .bindPopup(`<b>Tour-Ende</b><br>${endStr} Uhr`);
-          endMarker._trackIdx = points.length - 1;
-          endMarker.on('click', (e) => {
+          const startMarker = L.marker([first.lat, first.lon], { icon: makePin('🟢', '#2e7d32') })
+            .bindPopup(`<b>Tour-Start</b><br>${startStr} Uhr`);
+          startMarker._trackIdx = 0;
+          startMarker.on('click', (e) => {
             L.DomEvent.stopPropagation(e);
-            focusChartPointFromMap(points.length - 1);
+            focusChartPointFromMap(0);
           });
-          endMarker.addTo(markerLayerGroup);
+          startMarker.addTo(markerLayerGroup);
+
+          if (points.length > 1) {
+            const endMarker = L.marker([last.lat, last.lon], { icon: makePin('🏁', '#c62828') })
+              .bindPopup(`<b>Tour-Ende</b><br>${endStr} Uhr`);
+            endMarker._trackIdx = points.length - 1;
+            endMarker.on('click', (e) => {
+              L.DomEvent.stopPropagation(e);
+              focusChartPointFromMap(points.length - 1);
+            });
+            endMarker.addTo(markerLayerGroup);
+          }
+
+          renderRouteSegments(points);
+
+          const activePts = getActiveTrackPoints();
+          currentTrackBounds = computeCleanTrackBounds(activePts.length > 0 ? activePts : points);
+          if (!silentUpdate && currentTrackBounds) {
+            map.fitBounds(currentTrackBounds, getFitPadding());
+          }
+
+          const useOdo = odoDelta > 0 && odoDelta >= gpsDistKm * 0.7;
+          const bestDistKm = useOdo ? odoDelta : gpsDistKm;
+          const bestCruiseKm = Math.min(bestDistKm, useOdo ? odoCruiseKm : gpsCruiseKm);
+          const cruisePct = bestDistKm > 0.005 ? Math.round((bestCruiseKm / bestDistKm) * 100) : 0;
+
+          const totalDurSec = Math.max(0, last.ts - first.ts);
+          const avgMovingKmh = driveSec > 60 ? (bestDistKm / (driveSec / 3600)) : 0;
+
+          document.getElementById('subInfo').textContent = `${formatDateLabel(dateKey)} • ${points.length} Punkte`;
+          document.getElementById('fDist').textContent = `${bestDistKm.toFixed(2)} km`;
+          document.getElementById('fPoints').textContent = `${points.length} Punkte`;
+          document.getElementById('fTimeSpan').textContent = `${startStr}–${endStr}`;
+          document.getElementById('fTotalDur').textContent = `Dauer: ${formatDuration(totalDurSec)}`;
+          document.getElementById('fDriveTime').textContent = formatDuration(driveSec);
+          document.getElementById('fPauseInfo').textContent = `${pauseCount} Stopps (${formatDuration(pauseSec)})`;
+          document.getElementById('fAvgSpeed').textContent = `Ø ${avgMovingKmh.toFixed(1)} km/h`;
+          document.getElementById('fMaxSpeed').textContent = `Top: ${maxSpeed.toFixed(1)} km/h`;
+          document.getElementById('fCruisePct').textContent = `${cruisePct} %`;
+          document.getElementById('fCruiseKm').textContent = `${bestCruiseKm.toFixed(2)} km Cruise`;
+          document.getElementById('fElevGain').textContent = `+${Math.round(elevGain)} m`;
+          document.getElementById('fAltRange').textContent = `${Math.round(minAlt)}–${Math.round(maxAlt)} m`;
+
+          syncRangePanelUI();
         }
 
-        renderRouteSegments(points);
-
-        const activePts = getActivePoints();
-        currentTrackBounds = computeCleanTrackBounds(activePts.length > 0 ? activePts : points);
-        if (!silentUpdate && currentTrackBounds) {
-          map.fitBounds(currentTrackBounds, getFitPadding());
+        if (devDrawerOpen) {
+          await syncTelemetryIncremental(dateKey, !silentUpdate);
         }
-
-        const useOdo = odoDelta > 0 && odoDelta >= gpsDistKm * 0.7;
-        const bestDistKm = useOdo ? odoDelta : gpsDistKm;
-        const bestCruiseKm = Math.min(bestDistKm, useOdo ? odoCruiseKm : gpsCruiseKm);
-        const cruisePct = bestDistKm > 0.005 ? Math.round((bestCruiseKm / bestDistKm) * 100) : 0;
-
-        const totalDurSec = Math.max(0, last.ts - first.ts);
-        const avgMovingKmh = driveSec > 60 ? (bestDistKm / (driveSec / 3600)) : 0;
-
-        document.getElementById('subInfo').textContent = `${formatDateLabel(dateKey)} • ${points.length} Punkte`;
-        document.getElementById('fDist').textContent = `${bestDistKm.toFixed(2)} km`;
-        document.getElementById('fPoints').textContent = `${points.length} Punkte`;
-        document.getElementById('fTimeSpan').textContent = `${startStr}–${endStr}`;
-        document.getElementById('fTotalDur').textContent = `Dauer: ${formatDuration(totalDurSec)}`;
-        document.getElementById('fDriveTime').textContent = formatDuration(driveSec);
-        document.getElementById('fPauseInfo').textContent = `${pauseCount} Stopps (${formatDuration(pauseSec)})`;
-        document.getElementById('fAvgSpeed').textContent = `Ø ${avgMovingKmh.toFixed(1)} km/h`;
-        document.getElementById('fMaxSpeed').textContent = `Top: ${maxSpeed.toFixed(1)} km/h`;
-        document.getElementById('fCruisePct').textContent = `${cruisePct} %`;
-        document.getElementById('fCruiseKm').textContent = `${bestCruiseKm.toFixed(2)} km Cruise`;
-        document.getElementById('fElevGain').textContent = `+${Math.round(elevGain)} m`;
-        document.getElementById('fAltRange').textContent = `${Math.round(minAlt)}–${Math.round(maxAlt)} m`;
       } catch (e) {
         if (!silentUpdate) resetHistoryStatsUI('Fehler beim Laden der Tour');
       }
@@ -2262,7 +2598,8 @@
       dot.className = isLive ? 'dot live' : 'dot';
       txt.textContent = isLive ? 'Bollerwagen LIVE' : 'Offline (Letzter Ort)';
 
-      const lastPt = chartPoints.length > 0 ? chartPoints[chartPoints.length - 1] : null;
+      const latestArr = telemHasHighRes ? telemPoints : trackPoints;
+      const lastPt = latestArr.length > 0 ? latestArr[latestArr.length - 1] : null;
       const dispTilt = lastPt && typeof lastPt.tltFit === 'number'
         ? lastPt.tltFit
         : Number(lastLiveData.tilt ?? lastLiveData.tlt ?? 0);
@@ -2278,7 +2615,6 @@
       document.getElementById('valCruise').textContent = isLive ? (isCruise ? 'Tempomat' : 'Manuell') : 'Aus';
       document.getElementById('valTrip').textContent = `${trp.toFixed(2)} km`;
     }
-
     async function fetchLiveStatus() {
       // Wenn im Historien-Modus der heutige Tag betrachtet wird, still im Hintergrund aktualisieren
       if (currentMode !== 'live') {
