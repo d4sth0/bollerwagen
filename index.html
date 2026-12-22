@@ -496,7 +496,8 @@
         attribution: '© OpenStreetMap'
       }),
       topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-        maxZoom: 17,
+        maxNativeZoom: 17,
+        maxZoom: 19,
         attribution: '© OpenTopoMap (CC-BY-SA)'
       }),
       sat: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
@@ -594,6 +595,10 @@
     let lastTelemKey = 0;            // Letzter geladener Millisekunden-Key aus /telemetry
     let isSyncingLive = false;
     let isSyncingTelem = false;
+
+    let isLoadingDayTrack = false;
+    let dayTrackReqId = 0;
+    let lastHoverMarkerTs = null;
 
     let dacZoomActive = true;        // true = Fokus auf 1.3–2.0V, false = 0–3.3V
     let tiltSmoothEnabled = true;    // true = LOESS-Glättung, false = Rohdaten
@@ -1209,6 +1214,10 @@
     // =====================================================
     function showHoverMarkerAtPoint(pt) {
       if (!pt) return;
+      const ptKey = pt.tsMs || pt.ts;
+      if (ptKey === lastHoverMarkerTs && chartHoverMarker) return;
+      lastHoverMarkerTs = ptKey;
+
       if (typeof pt.lat === 'number' && typeof pt.lon === 'number' && !isNaN(pt.lat) && !isNaN(pt.lon)) {
         if (!chartHoverMarker) {
           chartHoverMarker = L.marker([pt.lat, pt.lon], { icon: hoverIcon, zIndexOffset: 2000 }).addTo(map);
@@ -1221,6 +1230,7 @@
     }
 
     function clearChartHighlight() {
+      lastHoverMarkerTs = null;
       if (chartHoverMarker) {
         map.removeLayer(chartHoverMarker);
         chartHoverMarker = null;
@@ -1331,11 +1341,9 @@
       return reduced;
     }
 
-    async function syncTelemetryIncremental(dateKey, fullReload = false, forceRender = false) {
+    async function syncTelemetryIncremental(dateKey, fullReload = false) {
       if (!devDrawerOpen || !dateKey || isSyncingTelem) return;
       isSyncingTelem = true;
-
-      let addedNewTelem = false;
 
       try {
         if (fullReload || activeTelemDateKey !== dateKey) {
@@ -1343,55 +1351,69 @@
           lastTelemKey = 0;
           telemHasHighRes = false;
           activeTelemDateKey = dateKey;
-          forceRender = true;
         }
 
-        const query = lastTelemKey > 0
+        const wasIncremental = lastTelemKey > 0;
+        const query = wasIncremental
           ? `?orderBy=%22$key%22&startAt=%22${lastTelemKey + 1}%22`
-          : ``;
+          : '';
 
         const res = await fetch(`${BASE_URL}/telemetry/${dateKey}.json${query}`, { cache: 'no-store' });
-        if (res.ok) {
-          const raw = await res.json();
-          const expectedKey = (currentMode === 'live') ? getTodayKey() : currentMode;
-          if (expectedKey !== dateKey) return;
+        if (!res.ok) {
+          console.warn(`[Telemetrie] HTTP ${res.status} für ${dateKey}`);
+          if (wasIncremental && res.status === 400) {
+            lastTelemKey = 0;
+            telemPoints = [];
+          }
+          return;
+        }
 
-          if (raw && typeof raw === 'object' && !raw.error) {
-            const keys = Object.keys(raw).map(Number).filter(n => !isNaN(n) && n > lastTelemKey).sort((a, b) => a - b);
-            for (const tsMs of keys) {
-              const row = raw[tsMs];
-              if (!row || typeof row !== 'object') continue;
-              telemPoints.push({
-                tsMs,
-                ts: tsMs / 1000.0,
-                lat: null,
-                lon: null,
-                alt: 0,
-                spd: Number(row.s ?? row.spd ?? 0),
-                tgt: Number(row.g ?? row.tgt ?? 0),
-                tlt: Number(row.t ?? row.tlt ?? 0),
-                dac: Number(row.d ?? row.dac ?? 0),
-                cr: Number(row.c ?? row.cr ?? 0) === 1
-              });
-              lastTelemKey = tsMs;
-              addedNewTelem = true;
-            }
-            if (telemPoints.length > 0) {
-              telemHasHighRes = true;
-            }
+        const raw = await res.json();
+        const expectedKey = (currentMode === 'live') ? getTodayKey() : currentMode;
+        if (expectedKey !== dateKey) return;
+
+        if (raw && raw.error) {
+          console.warn('[Telemetrie] Firebase-Fehler:', raw.error);
+          if (wasIncremental) {
+            lastTelemKey = 0;
+            telemPoints = [];
+          }
+          return;
+        }
+
+        if (raw && typeof raw === 'object') {
+          const keys = Object.keys(raw).map(Number).filter(n => !isNaN(n) && n > lastTelemKey).sort((a, b) => a - b);
+          for (const tsMs of keys) {
+            const row = raw[tsMs];
+            if (!row || typeof row !== 'object') continue;
+            telemPoints.push({
+              tsMs,
+              ts: tsMs / 1000.0,
+              lat: null,
+              lon: null,
+              alt: 0,
+              spd: Number(row.s ?? row.spd ?? 0),
+              tgt: Number(row.g ?? row.tgt ?? 0),
+              tlt: Number(row.t ?? row.tlt ?? 0),
+              dac: Number(row.d ?? row.dac ?? 0),
+              cr: Number(row.c ?? row.cr ?? 0) === 1
+            });
+            lastTelemKey = tsMs;
+          }
+          if (telemPoints.length > 0) {
+            telemHasHighRes = true;
           }
         }
       } catch (e) {
+        console.warn('[Telemetrie] Sync-Fehler:', e);
       } finally {
         isSyncingTelem = false;
       }
 
-      if (addedNewTelem || forceRender) {
-        if (telemHasHighRes) {
-          attachGeoToTelemetry(telemPoints, trackPoints);
-        }
-        updateChartUI();
+      if (telemHasHighRes) {
+        attachGeoToTelemetry(telemPoints, trackPoints);
       }
+      updateChartUI();
     }
 
     async function focusChartPointFromMap(trackIdx) {
@@ -1658,6 +1680,7 @@
 
     function toggleTiltSmooth() {
       tiltSmoothEnabled = !tiltSmoothEnabled;
+      lastHoverMarkerTs = null;
 
       const btn = document.getElementById('btnTiltSmooth');
       btn.textContent = tiltSmoothEnabled ? '〰️ Glättung: An' : '〰️ Rohdaten';
@@ -1711,8 +1734,15 @@
       const rightColor = showTilt ? '#ff5252' : (showSpd ? '#29b6f6' : '#ffd600');
       telemetryChart.options.scales.yTilt.title.color = rightColor;
       telemetryChart.options.scales.yTilt.ticks.color = rightColor;
-      telemetryChart.options.scales.yTilt.title.text =
-        (showTilt && (showSpd || showTgt)) ? 'Steigung (°) / km/h' : (showTilt ? 'Steigung (°)' : 'Speed (km/h)');
+
+      let rightTitle = 'Steigung (°)';
+      if (showTilt && (showSpd || showTgt)) rightTitle = 'Steigung (°) / km/h';
+      else if (showTilt)                    rightTitle = 'Steigung (°)';
+      else if (showSpd && showTgt)          rightTitle = 'Ist / Soll (km/h)';
+      else if (showSpd)                     rightTitle = 'Ist-Speed (km/h)';
+      else if (showTgt)                     rightTitle = 'Soll-Speed (km/h)';
+
+      telemetryChart.options.scales.yTilt.title.text = rightTitle;
       telemetryChart.options.scales.yAlt.display = showAlt;
 
       updateChartUI();
@@ -1760,6 +1790,8 @@
       let minTiltFit = Infinity;
       let maxTiltFit = -Infinity;
       let maxSpeedVal = 0;
+      let minAltVal = Infinity;
+      let maxAltVal = -Infinity;
 
       for (const p of displayPoints) {
         const ms = p.tsMs || (p.ts * 1000);
@@ -1774,7 +1806,13 @@
         tiltRawData.push(p.tlt);
         spdData.push(p.spd);
         tgtData.push(typeof p.tgt === 'number' ? p.tgt : null);
-        altData.push(p.alt || 0);
+
+        const validAlt = (typeof p.alt === 'number' && p.alt > 0) ? p.alt : null;
+        altData.push(validAlt);
+        if (validAlt !== null) {
+          if (validAlt < minAltVal) minAltVal = validAlt;
+          if (validAlt > maxAltVal) maxAltVal = validAlt;
+        }
 
         if (isActiveDac) {
           if (p.dac < minActiveDac) minActiveDac = p.dac;
@@ -1827,6 +1865,16 @@
       } else {
         telemetryChart.options.scales.yTilt.min = -5;
         telemetryChart.options.scales.yTilt.max = 8;
+      }
+
+      // Dynamische Y-Achse Höhe (blendet fehlende 0-Werte sauber aus)
+      if (minAltVal !== Infinity) {
+        const altPad = Math.max(5, Math.ceil((maxAltVal - minAltVal) * 0.1));
+        telemetryChart.options.scales.yAlt.min = Math.floor(minAltVal - altPad);
+        telemetryChart.options.scales.yAlt.max = Math.ceil(maxAltVal + altPad);
+      } else {
+        delete telemetryChart.options.scales.yAlt.min;
+        delete telemetryChart.options.scales.yAlt.max;
       }
 
       telemetryChart.data.datasets[1].label = tiltSmoothEnabled ? 'Steigung Fit (°)' : 'Steigung Roh (°)';
@@ -2230,7 +2278,7 @@
       }
     }
 
-    async function syncLiveTrackAndTelemetry() {
+   async function syncLiveTrackAndTelemetry() {
       if (currentMode !== 'live' || isSyncingLive) return;
       isSyncingLive = true;
 
@@ -2245,14 +2293,27 @@
           routeLayerGroup.clearLayers();
         }
 
-        const query = lastTrackKey > 0
+        const wasIncremental = lastTrackKey > 0;
+        const query = wasIncremental
           ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22`
-          : ``;
+          : '';
 
         const res = await fetch(`${BASE_URL}/tracks/${todayKey}.json${query}`, { cache: 'no-store' });
-        if (res.ok && currentMode === 'live') {
+        if (!res.ok) {
+          console.warn(`[Live-Track] HTTP ${res.status} für ${todayKey}`);
+          if (wasIncremental && res.status === 400) {
+            lastTrackKey = 0;
+            trackPoints = [];
+          }
+        } else if (currentMode === 'live') {
           const raw = await res.json();
-          if (currentMode === 'live' && raw && typeof raw === 'object' && !raw.error) {
+          if (raw && raw.error) {
+            console.warn('[Live-Track] Firebase-Fehler:', raw.error);
+            if (wasIncremental) {
+              lastTrackKey = 0;
+              trackPoints = [];
+            }
+          } else if (currentMode === 'live' && raw && typeof raw === 'object') {
             const keys = Object.keys(raw).map(Number).filter(n => !isNaN(n) && n > lastTrackKey).sort((a, b) => a - b);
             for (const rawKey of keys) {
               const row = raw[rawKey];
@@ -2278,6 +2339,7 @@
           }
         }
       } catch (e) {
+        console.warn('[Live-Track] Sync-Fehler:', e);
       } finally {
         isSyncingLive = false;
       }
@@ -2288,11 +2350,15 @@
       }
 
       if (devDrawerOpen && currentMode === 'live') {
-        await syncTelemetryIncremental(todayKey, false, addedNewTrack);
+        await syncTelemetryIncremental(todayKey, false);
       }
     }
 
     async function loadDayTrack(dateKey, silentUpdate = false) {
+      if (silentUpdate && isLoadingDayTrack) return;
+      const reqId = ++dayTrackReqId;
+      isLoadingDayTrack = true;
+
       if (!silentUpdate) {
         document.getElementById('statusDot').className = 'dot history';
         document.getElementById('statusText').textContent = 'Tour-Rückblick';
@@ -2308,12 +2374,31 @@
         const useIncremental = silentUpdate && activeTrackDateKey === dateKey && lastTrackKey > 0;
         const query = useIncremental
           ? `?orderBy=%22$key%22&startAt=%22${lastTrackKey + 1}%22`
-          : ``;
+          : '';
 
         const res = await fetch(`${BASE_URL}/tracks/${dateKey}.json${query}`, { cache: 'no-store' });
-        if (!res.ok) return;
+        if (!res.ok) {
+          console.warn(`[Tour-Track] HTTP ${res.status} für ${dateKey}`);
+          if (useIncremental && res.status === 400) {
+            lastTrackKey = 0;
+            trackPoints = [];
+          }
+          if (!silentUpdate) resetHistoryStatsUI('Fehler beim Laden der Tour');
+          return;
+        }
+
         const raw = await res.json();
-        if (currentMode !== dateKey) return;
+        if (currentMode !== dateKey || reqId !== dayTrackReqId) return;
+
+        if (raw && raw.error) {
+          console.warn('[Tour-Track] Firebase-Fehler:', raw.error);
+          if (useIncremental) {
+            lastTrackKey = 0;
+            trackPoints = [];
+          }
+          if (!silentUpdate) resetHistoryStatsUI('Fehler beim Laden der Tour');
+          return;
+        }
 
         const prevLen = trackPoints.length;
         const wasFiltered = silentUpdate && prevLen >= 2 &&
@@ -2325,7 +2410,7 @@
           activeTrackDateKey = dateKey;
         }
 
-        if (raw && typeof raw === 'object' && !raw.error) {
+        if (raw && typeof raw === 'object') {
           const keys = Object.keys(raw).map(Number).filter(n => !isNaN(n) && n > lastTrackKey).sort((a, b) => a - b);
           for (const rawKey of keys) {
             const row = raw[rawKey];
@@ -2528,11 +2613,16 @@
           syncRangePanelUI();
         }
 
-        if (devDrawerOpen) {
-          await syncTelemetryIncremental(dateKey, !silentUpdate, addedNewTrack);
+        if (devDrawerOpen && currentMode === dateKey && reqId === dayTrackReqId) {
+          await syncTelemetryIncremental(dateKey, !silentUpdate);
         }
       } catch (e) {
+        console.warn('[Tour-Track] Sync-Fehler:', e);
         if (!silentUpdate) resetHistoryStatsUI('Fehler beim Laden der Tour');
+      } finally {
+        if (reqId === dayTrackReqId) {
+          isLoadingDayTrack = false;
+        }
       }
     }
 
